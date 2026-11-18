@@ -1,0 +1,51 @@
+{
+  "name": "cleanroom-accounting",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Clean-room accounting engine — money, schema, gap-free numbering",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "cli": "tsx src/cli.ts",
+    "init": "tsx src/cli.ts init",
+    "seed": "tsx src/cli.ts seed",
+    "demo": "tsx src/cli.ts demo",
+    "trial-balance": "tsx src/cli.ts trial-balance",
+    "pnl": "tsx src/cli.ts pnl",
+    "balance-sheet": "tsx src/cli.ts balance-sheet",
+    "stock": "tsx src/cli.ts stock",
+    "gstr1": "tsx src/cli.ts gstr1",
+    "web": "concurrently -n api,web -c blue,green \"npm:web:api\" \"npm:web:client\"",
+    "web:api": "tsx watch src/server.ts",
+    "web:client": "vite",
+    "web:build": "vite build",
+    "web:serve": "tsx src/server.ts"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/express": "^4.17.25",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "concurrently": "^9.2.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.2",
+    "vite": "^6.4.6",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "express": "^4.22.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "allowScripts": {
+    "better-sqlite3@11.10.0": true,
+    "esbuild@0.21.5": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true
+  }
+}

@@ -1,0 +1,9 @@
+node_modules
+.data
+.git
+dist
+infra/.terraform
+infra/*.tfstate
+infra/*.tfstate.backup
+*.log
+.DS_Store
