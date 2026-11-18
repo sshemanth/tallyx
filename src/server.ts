@@ -254,8 +254,10 @@ export function createApp(options: ServerOptions): express.Express {
   const requirePerm = (perm: Permission) => {
     return (req: RequestWithContext, res: Response, next: NextFunction): void => {
       const strict = process.env['REQUIRE_AUTH'] === 'true';
+      const prodTenantProtected =
+        process.env['NODE_ENV'] === 'production' && req.companyId !== DEMO_COMPANY_ID;
       if (!req.authUser) {
-        if (strict) {
+        if (strict || prodTenantProtected) {
           res.status(401).json({ error: 'Authentication required.' });
           return;
         }
@@ -632,9 +634,27 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
+  const scopedCompanies = (req: RequestWithContext) => {
+    const all = listCompanies(db);
+    if (req.authUser) {
+      const allowed = new Set(
+        (
+          db
+            .prepare(`SELECT company_id FROM company_memberships WHERE user_id = ?`)
+            .all(req.authUser.userId) as Array<{ company_id: string }>
+        ).map((r) => r.company_id),
+      );
+      return all.filter((c) => allowed.has(c.id));
+    }
+    if (process.env['NODE_ENV'] === 'production') {
+      return all.filter((c) => c.id === DEMO_COMPANY_ID);
+    }
+    return all;
+  };
+
   // ── Multi-Company (F3) & Consolidated Reporting ──────────────────────
-  app.get('/api/companies', (_req: Request, res: Response) => {
-    res.json(listCompanies(db));
+  app.get('/api/companies', (req: RequestWithContext, res: Response) => {
+    res.json(scopedCompanies(req));
   });
 
   app.post('/api/companies', requirePerm('company:manage'), (req: RequestWithContext, res: Response) => {
@@ -662,11 +682,11 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/reports/consolidated', requirePerm('report:read'), (req: Request, res: Response) => {
+  app.get('/api/reports/consolidated', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const startDate = str(req.query['startDate']) ?? '2026-04-01';
       const endDate = str(req.query['endDate']) ?? '2027-03-31';
-      const companies = listCompanies(db);
+      const companies = scopedCompanies(req);
 
       let totalAssets = 0;
       let totalLiabilities = 0;
@@ -2987,6 +3007,10 @@ const PORT = Number(process.env['PORT'] ?? 3001);
 
 export function startServer(port = PORT): void {
   const db = openDatabase();
+  const rowCount = (db.prepare('SELECT COUNT(*) AS c FROM companies').get() as { c: number }).c;
+  if (rowCount === 0) {
+    seedDemoCompany(db);
+  }
   const clientDist = resolve(process.cwd(), 'dist', 'client');
   const staticDir = existsSync(clientDist) ? clientDist : undefined;
   const app = createApp({ db, staticDir });
