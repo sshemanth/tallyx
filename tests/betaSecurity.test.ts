@@ -546,6 +546,24 @@ describe('P0-4 production secrets', () => {
 // P0-5: billing
 // ─────────────────────────────────────────────────────────────────────────
 
+
+/**
+ * Stub Razorpay's API by URL: order creation succeeds, the payment lookup
+ * returns whatever the test wants. Keeps the two calls independent.
+ */
+function stubRazorpay(paymentResponse: () => Response): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string | URL | Request) => {
+      const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (href.includes('/v1/orders')) {
+        return new Response(JSON.stringify({ id: 'order_stub_1' }), { status: 200 });
+      }
+      return paymentResponse();
+    }),
+  );
+}
+
 describe('P0-5 billing hardening', () => {
   it('refuses paid checkout in production when no PSP is configured and never leaks sandboxConfirm', async () => {
     const db = openMemoryDb();
@@ -587,17 +605,150 @@ describe('P0-5 billing hardening', () => {
     expect(order.sandboxConfirm).toBeDefined();
 
     productionEnv();
-    expect(() =>
+    await expect(
       verifyAndCapturePayment(db, 'demo-co', {
         pspOrderId: order.pspOrderId!,
         pspPaymentId: order.sandboxConfirm!.paymentId,
         signature: order.sandboxConfirm!.signature,
       }),
-    ).toThrow();
+    ).rejects.toThrow();
     const status = db.prepare('SELECT status FROM billing_orders WHERE id = ?').get(order.orderId) as {
       status: string;
     };
     expect(status.status).toBe('pending');
+  });
+
+  it('does not activate a plan from a valid signature for a payment Razorpay never saw', async () => {
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    setEnv({ RAZORPAY_KEY_ID: 'rzp_test_fake', RAZORPAY_KEY_SECRET: 'rzp_secret_fake' });
+
+    // Razorpay answers 400 BAD_REQUEST_ERROR for an unknown payment id.
+    stubRazorpay(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 'BAD_REQUEST_ERROR', description: 'The id provided does not exist' },
+          }),
+          { status: 400 },
+        ),
+    );
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const order = await createCheckoutOrder(db, 'demo-co', {
+      planCode: 'modular',
+      billingCycle: 'monthly',
+      modules: ['accounting', 'invoicing'],
+      idempotencyKey: 'forged-payment',
+    });
+
+    // A signature the key secret really would produce, for a payment that does not exist.
+    const forged = createHmac('sha256', 'rzp_secret_fake')
+      .update(`${order.pspOrderId}|pay_does_not_exist`)
+      .digest('hex');
+
+    await expect(
+      verifyAndCapturePayment(db, 'demo-co', {
+        pspOrderId: order.pspOrderId!,
+        pspPaymentId: 'pay_does_not_exist',
+        signature: forged,
+      }),
+    ).rejects.toThrow(/no record of this payment/i);
+
+    const row = db.prepare('SELECT status FROM billing_orders WHERE id = ?').get(order.orderId) as {
+      status: string;
+    };
+    expect(row.status).toBe('pending');
+    spy.mockRestore();
+  });
+
+  it('does not activate a plan when Razorpay reports the payment as failed', async () => {
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    setEnv({ RAZORPAY_KEY_ID: 'rzp_test_fake', RAZORPAY_KEY_SECRET: 'rzp_secret_fake' });
+
+    // Stub first: order creation itself calls Razorpay.
+    stubRazorpay(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'pay_failed',
+            order_id: 'order_stub_1',
+            status: 'failed',
+            amount: 1,
+            currency: 'INR',
+          }),
+          { status: 200 },
+        ),
+    );
+
+    const order = await createCheckoutOrder(db, 'demo-co', {
+      planCode: 'modular',
+      billingCycle: 'monthly',
+      modules: ['accounting', 'invoicing'],
+      idempotencyKey: 'failed-payment',
+    });
+
+    const sig = createHmac('sha256', 'rzp_secret_fake')
+      .update(`${order.pspOrderId}|pay_failed`)
+      .digest('hex');
+
+    await expect(
+      verifyAndCapturePayment(db, 'demo-co', {
+        pspOrderId: order.pspOrderId!,
+        pspPaymentId: 'pay_failed',
+        signature: sig,
+      }),
+    ).rejects.toThrow(/not captured/i);
+
+    const row = db.prepare('SELECT status FROM billing_orders WHERE id = ?').get(order.orderId) as {
+      status: string;
+    };
+    expect(row.status).toBe('pending');
+  });
+
+  it('activates the plan only when Razorpay confirms a captured payment for the right amount', async () => {
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    setEnv({ RAZORPAY_KEY_ID: 'rzp_test_fake', RAZORPAY_KEY_SECRET: 'rzp_secret_fake' });
+
+    // Stub first: order creation itself calls Razorpay.
+    stubRazorpay(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'pay_real',
+            order_id: 'order_stub_1',
+            status: 'captured',
+            amount: 164964,
+            currency: 'INR',
+          }),
+          { status: 200 },
+        ),
+    );
+
+    const order = await createCheckoutOrder(db, 'demo-co', {
+      planCode: 'modular',
+      billingCycle: 'monthly',
+      modules: ['accounting', 'invoicing'],
+      idempotencyKey: 'captured-payment',
+    });
+
+    const sig = createHmac('sha256', 'rzp_secret_fake')
+      .update(`${order.pspOrderId}|pay_real`)
+      .digest('hex');
+
+    const done = await verifyAndCapturePayment(db, 'demo-co', {
+      pspOrderId: order.pspOrderId!,
+      pspPaymentId: 'pay_real',
+      signature: sig,
+    });
+    expect(done.ok).toBe(true);
+    expect(done.invoiceNumber).toMatch(/^TX-INV-/);
+
+    const sub = getOrCreateSubscription(db, 'demo-co');
+    expect(sub.status).toBe('active');
+    expect(sub.enabledModules).toContain('invoicing');
   });
 
   it('scopes idempotency keys to the company and allowlists planCode', async () => {
