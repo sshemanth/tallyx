@@ -1032,3 +1032,148 @@ describe('P0-7 transport hardening', () => {
     expect(createApp({ db: openMemoryDb() }).get('trust proxy')).toBe(2);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────
+// Edge shared secret: a direct hit on *.run.app must be rejected
+// ─────────────────────────────────────────────────────────────────────────
+
+describe('edge shared secret', () => {
+  it('is inert when EDGE_SHARED_SECRET is unset', async () => {
+    setEnv({ EDGE_SHARED_SECRET: undefined });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const { base, close } = await startApp(db);
+    try {
+      const res = await fetch(`${base}/api/health`);
+      expect(res.status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+
+  it('rejects requests without the header once the secret is set', async () => {
+    setEnv({ EDGE_SHARED_SECRET: 'edge-secret-value' });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const { base, close } = await startApp(db);
+    try {
+      const direct = await fetch(`${base}/api/health`);
+      expect(direct.status).toBe(404);
+
+      const wrong = await fetch(`${base}/api/health`, { headers: { 'x-edge-secret': 'nope' } });
+      expect(wrong.status).toBe(404);
+
+      const through = await fetch(`${base}/api/health`, {
+        headers: { 'x-edge-secret': 'edge-secret-value' },
+      });
+      expect(through.status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// Admin purge: token guarded, and refuses to delete real books
+// ─────────────────────────────────────────────────────────────────────────
+
+describe('admin purge of test accounts', () => {
+  it('is a 404 when ADMIN_PURGE_TOKEN is unset', async () => {
+    setEnv({ ADMIN_PURGE_TOKEN: undefined });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const { base, close } = await startApp(db);
+    try {
+      const res = await fetch(`${base}/api/admin/purge-test-accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emails: ['a@b.c'] }),
+      });
+      expect(res.status).toBe(404);
+    } finally {
+      await close();
+    }
+  });
+
+  it('rejects a wrong token', async () => {
+    setEnv({ ADMIN_PURGE_TOKEN: 'purge-me' });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const { base, close } = await startApp(db);
+    try {
+      const res = await fetch(`${base}/api/admin/purge-test-accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': 'wrong' },
+        body: JSON.stringify({ emails: ['a@b.c'] }),
+      });
+      expect(res.status).toBe(403);
+    } finally {
+      await close();
+    }
+  });
+
+  it('dry run reports without deleting, then deletes a clean test account', async () => {
+    setEnv({ ADMIN_PURGE_TOKEN: 'purge-me' });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const created = registerAccountWithCompany(db, {
+      email: 'throwaway@ciphersuite.software',
+      displayName: 'Throwaway',
+      password: 'StrongPassword99!',
+      companyName: 'Throwaway Co',
+    });
+    const { base, close } = await startApp(db);
+    const call = (body: unknown) =>
+      fetch(`${base}/api/admin/purge-test-accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-token': 'purge-me' },
+        body: JSON.stringify(body),
+      });
+    try {
+      const dry = (await (await call({ emails: ['throwaway@ciphersuite.software'], dryRun: true })).json()) as {
+        report: Array<{ action: string }>;
+      };
+      expect(dry.report[0]?.action).toBe('would_delete');
+      expect(
+        db.prepare('SELECT COUNT(*) AS c FROM users WHERE id = ?').get(created.user.id),
+      ).toEqual({ c: 1 });
+
+      const real = (await (await call({ emails: ['throwaway@ciphersuite.software'] })).json()) as {
+        report: Array<{ action: string }>;
+      };
+      expect(real.report[0]?.action).toBe('deleted');
+      expect(
+        db.prepare('SELECT COUNT(*) AS c FROM users WHERE id = ?').get(created.user.id),
+      ).toEqual({ c: 0 });
+      expect(
+        db.prepare('SELECT COUNT(*) AS c FROM companies WHERE id = ?').get(created.companyId),
+      ).toEqual({ c: 0 });
+    } finally {
+      await close();
+    }
+  });
+
+  it('refuses to delete an account whose company has posted vouchers', async () => {
+    setEnv({ ADMIN_PURGE_TOKEN: 'purge-me' });
+    const db = openMemoryDb();
+    seedDemoCompany(db);
+    const { base, close } = await startApp(db);
+    try {
+      // demo-co has seeded vouchers and the demo Owner owns it.
+      const res = (await (
+        await fetch(`${base}/api/admin/purge-test-accounts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-token': 'purge-me' },
+          body: JSON.stringify({ emails: ['admin@demo.local'] }),
+        })
+      ).json()) as { report: Array<{ action: string; reason?: string }> };
+      expect(res.report[0]?.action).toBe('refused');
+      expect(res.report[0]?.reason).toMatch(/vouchers/);
+      expect(
+        db.prepare(`SELECT COUNT(*) AS c FROM users WHERE email = 'admin@demo.local'`).get(),
+      ).toEqual({ c: 1 });
+    } finally {
+      await close();
+    }
+  });
+});
