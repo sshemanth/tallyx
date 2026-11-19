@@ -40,7 +40,7 @@ function resendKey(): string | undefined {
 function fromAddress(): string {
   return (
     process.env['MAIL_FROM']?.trim() ||
-    'Tallyx <no-reply@ciphersuite.software>'
+    'Tallyx <contact@ciphersuite.software>'
   );
 }
 

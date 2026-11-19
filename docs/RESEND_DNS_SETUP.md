@@ -127,7 +127,7 @@ dig +short CNAME rsend.ciphersuite.software
 curl -s -X POST https://api.resend.com/emails \
   -H "Authorization: Bearer $RESEND_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"from":"Tallyx <no-reply@ciphersuite.software>","to":["contact@ciphersuite.software"],"subject":"Tallyx mail test","text":"Sending works."}'
+  -d '{"from":"Tallyx <contact@ciphersuite.software>","to":["contact@ciphersuite.software"],"subject":"Tallyx mail test","text":"Sending works."}'
 ```
 
 A `200` with an `id` means it is live. A `403` means the domain is still
@@ -140,14 +140,13 @@ Set on Cloud Run once the domain verifies:
 | Variable | Value |
 |---|---|
 | `RESEND_API_KEY` | the `re_...` key |
-| `MAIL_FROM` | `Tallyx <no-reply@ciphersuite.software>` |
+| `MAIL_FROM` | `Tallyx <contact@ciphersuite.software>` |
 | `APP_BASE_URL` | `https://tallyx.ciphersuite.software` |
 
 `APP_BASE_URL` matters: it is the host in the confirmation link. If it is
 wrong, every signup link points at the wrong place.
 
-## Note on the sending address
+## Sending address
 
-`no-reply@` is a bad address for a product people will reply to. Consider
-`hello@ciphersuite.software` or `support@ciphersuite.software` for `MAIL_FROM`
-so replies reach a human.
+`MAIL_FROM` is `Tallyx <contact@ciphersuite.software>`, so replies reach a real
+inbox.
