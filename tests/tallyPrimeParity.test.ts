@@ -44,7 +44,7 @@ describe('Migration 7 & TallyPrime seed', () => {
   it('applies migration 7 with ERP tables and columns', () => {
     const db = openMemoryDb();
     expect(currentVersion(db)).toBe(MIGRATIONS.length);
-    expect(MIGRATIONS.length).toBe(9);
+    expect(MIGRATIONS.length).toBe(11);
 
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")
@@ -371,37 +371,49 @@ describe('REST API integration', () => {
     const base = `http://127.0.0.1:${port}/api`;
 
     try {
-      const calcRes = await fetch(`${base}/calculator`, {
+      // Every /api route is private now; sign in as the demo Owner first.
+      const loginRes = await fetch(`${base}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@demo.local', password: 'admin123' }),
+      });
+      const { token } = (await loginRes.json()) as { token: string };
+      const auth = { Authorization: `Bearer ${token}` };
+
+      const calcRes = await fetch(`${base}/calculator`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...auth },
         body: JSON.stringify({ expression: '500 * 18%' }),
       });
       expect(calcRes.status).toBe(200);
       const calcJson = (await calcRes.json()) as { ok: boolean; result: string };
       expect(calcJson).toEqual({ ok: true, result: '90.0000' });
 
-      const g3b = (await (await fetch(`${base}/reports/gstr3b`)).json()) as {
+      const g3b = (await (await fetch(`${base}/reports/gstr3b`, { headers: auth })).json()) as {
         netPayable: { totalPayable: string };
       };
       expect(g3b.netPayable.totalPayable).toBe('17100.0000');
 
-      const ratios = (await (await fetch(`${base}/reports/ratios`)).json()) as {
+      const ratios = (await (await fetch(`${base}/reports/ratios`, { headers: auth })).json()) as {
         currentRatio: string;
       };
       expect(Number(ratios.currentRatio)).toBeGreaterThan(0);
 
-      const audit = (await (await fetch(`${base}/audit-log`)).json()) as {
+      const audit = (await (await fetch(`${base}/audit-log`, { headers: auth })).json()) as {
         valid: boolean;
         totalEntries: number;
       };
       expect(audit.valid).toBe(true);
       expect(audit.totalEntries).toBe(7);
 
-      const vouchers = (await (await fetch(`${base}/vouchers`)).json()) as Array<{
+      const vouchers = (await (await fetch(`${base}/vouchers`, { headers: auth })).json()) as Array<{
         id: string;
         number: string;
       }>;
       expect(vouchers.length).toBe(7);
+
+      // Anonymous callers get nothing.
+      expect((await fetch(`${base}/vouchers`)).status).toBe(401);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();

@@ -6,7 +6,10 @@
 import { useState } from 'react';
 import {
   type BillingCycle,
+  CA_ENTERPRISE_MONTHLY_INR,
   FREE_MONTHLY_VOUCHER_LIMIT,
+  FULL_SUITE_MONTHLY_INR,
+  MODULE_PRICES_INR,
   type PlanCode,
   computePlanQuote,
 } from '../domain/plans.js';
@@ -35,6 +38,29 @@ import { type ModuleId, TALLYX_MODULES, normalizeModules } from './modules.js';
 // Auth, Self-Serve Registration & RBAC Modal
 // ─────────────────────────────────────────────────────────────────────────
 
+interface RazorpayCheckoutCtor {
+  new (opts: Record<string, unknown>): { open: () => void };
+}
+
+/**
+ * Load Razorpay's hosted checkout only when a payment actually starts.
+ * Resolves to null if the script cannot load, so the caller can show an error
+ * instead of silently doing nothing.
+ */
+async function loadRazorpayCheckout(): Promise<RazorpayCheckoutCtor | null> {
+  const existing = (window as unknown as { Razorpay?: RazorpayCheckoutCtor }).Razorpay;
+  if (existing) return existing;
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () =>
+      resolve((window as unknown as { Razorpay?: RazorpayCheckoutCtor }).Razorpay ?? null);
+    script.onerror = () => resolve(null);
+    document.body.appendChild(script);
+  });
+}
+
 export function AuthModal(props: {
   readonly currentUser: AuthUser | null;
   readonly activeCompanyId: string;
@@ -48,8 +74,8 @@ export function AuthModal(props: {
   const [tab, setTab] = useState<'login' | 'register' | 'team' | 'password'>(
     props.initialTab ?? 'login',
   );
-  const [email, setEmail] = useState('admin@demo.local');
-  const [password, setPassword] = useState('admin123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -84,7 +110,7 @@ export function AuthModal(props: {
       const res = await api.login({
         email: targetEmail,
         password: targetPass,
-        companyId: props.activeCompanyId,
+        ...(props.activeCompanyId ? { companyId: props.activeCompanyId } : {}),
       });
       setApiContext({ token: res.token, companyId: res.companyId });
       props.onAuthenticated(res.user, res.token, res.companyId);
@@ -1827,11 +1853,7 @@ export function BillingView(props: {
         return;
       }
 
-      const rzpCtor = (
-        window as unknown as {
-          Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
-        }
-      ).Razorpay;
+      const rzpCtor = await loadRazorpayCheckout();
       if (res.pspProvider === 'razorpay' && res.razorpayKeyId && rzpCtor) {
         const instance = new rzpCtor({
           key: res.razorpayKeyId,
@@ -1840,6 +1862,12 @@ export function BillingView(props: {
           name: 'Tallyx Cloud',
           description: `${res.planCode} (${res.billingCycle})`,
           order_id: res.pspOrderId,
+          theme: { color: '#0077E6' },
+          modal: {
+            ondismiss: () => {
+              setErr('Payment window closed before completing. No charge was made.');
+            },
+          },
           handler: async (rzpRes: {
             razorpay_payment_id: string;
             razorpay_order_id: string;
@@ -1968,7 +1996,13 @@ export function BillingView(props: {
           <div className="kpi-card">
             <div className="kpi-label">Checkout Gateway</div>
             <div className="kpi-val">{sub.pspProvider.toUpperCase()}</div>
-            <div className="kpi-sub">Idempotent + HMAC signed</div>
+            <div className="kpi-sub">
+              {sub.razorpayKeyId?.startsWith('rzp_live')
+                ? 'Live keys — real payments'
+                : sub.pspProvider === 'razorpay'
+                  ? 'Test keys — no real charge'
+                  : 'Idempotent + HMAC signed'}
+            </div>
           </div>
         </div>
       ) : subQuery.error ? (
@@ -1978,6 +2012,12 @@ export function BillingView(props: {
       )}
 
       <h3 className="subhead">Configure Plan &amp; Upgrade</h3>
+      {sub?.razorpayKeyId?.startsWith('rzp_live') ? (
+        <div className="error-banner" role="status">
+          <strong>Live payments are on.</strong> Proceeding to checkout will charge a real card or
+          UPI account for the amount shown. Nothing is charged until you confirm inside Razorpay.
+        </div>
+      ) : null}
       <form className="invoice-card" onSubmit={(e) => void startCheckout(e)}>
         <div className="master-form" style={{ marginBottom: '12px' }}>
           <label className="field">
@@ -1987,9 +2027,9 @@ export function BillingView(props: {
               onChange={(e) => setPlanCode(e.target.value as PlanCode)}
             >
               <option value="free">Free Forever — ₹0/mo (50 vouchers/mo)</option>
-              <option value="starter">Starter Accounting — ₹149/mo</option>
-              <option value="modular">Modular Business — Pick modules (₹149–₹499/mo)</option>
-              <option value="ca_enterprise">CA Practice &amp; Multi-Entity — ₹999/mo</option>
+              <option value="starter">Starter Accounting — ₹{MODULE_PRICES_INR.accounting}/mo</option>
+              <option value="modular">Modular Business — Pick modules (₹{MODULE_PRICES_INR.accounting}–₹{FULL_SUITE_MONTHLY_INR}/mo)</option>
+              <option value="ca_enterprise">CA Practice &amp; Multi-Entity — ₹{CA_ENTERPRISE_MONTHLY_INR}/mo</option>
             </select>
           </label>
           <label className="field">

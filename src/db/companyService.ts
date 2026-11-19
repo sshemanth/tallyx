@@ -24,6 +24,7 @@ import {
 } from '../domain/plans.js';
 import type { Role } from '../domain/rbac.js';
 import { encryptField } from './cloudCrypto.js';
+import { resolveSecret } from './runtimeConfig.js';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Password hashing & stateless JWT
@@ -54,7 +55,7 @@ export interface AuthTokenPayload {
 }
 
 function authSecret(): string {
-  return process.env['APP_AUTH_SECRET']?.trim() || 'cleanroom-dev-jwt-secret-2026';
+  return resolveSecret('APP_AUTH_SECRET', 'cleanroom-dev-jwt-secret-2026');
 }
 
 function b64url(input: Buffer | string): string {
@@ -512,13 +513,11 @@ export function createCompanyWithDefaults(
 
     seedStandardTdsSections(db, id);
 
-    // Grant Owner membership to creator and default admin (if present).
+    // Grant Owner membership to the creator only. Never to a shared/demo
+    // account: that would hand every new tenant to whoever holds the demo
+    // password.
     const owners = new Set<string>();
     if (input.ownerUserId) owners.add(input.ownerUserId);
-    const adminUser = db.prepare(`SELECT id FROM users WHERE id = 'u-admin'`).get() as
-      | { id: string }
-      | undefined;
-    if (adminUser) owners.add(adminUser.id);
 
     const insertMem = db.prepare(
       `INSERT OR IGNORE INTO company_memberships (id, company_id, user_id, role, created_at)

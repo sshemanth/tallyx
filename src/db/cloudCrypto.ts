@@ -8,12 +8,21 @@
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
+import { isProduction, resolveSecret } from './runtimeConfig.js';
+
 const DEFAULT_DEV_SEED = 'cleanroom-accounting-dev-kms-key-2026';
 
 function resolveMasterKey(): Buffer {
   const hex = process.env['APP_KMS_KEY_HEX']?.trim();
   if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {
     return Buffer.from(hex, 'hex');
+  }
+  // In production a malformed or missing key must fail loudly. Silently
+  // deriving a key from another secret would make stored PII unreadable the
+  // moment that other secret rotates.
+  if (isProduction()) {
+    resolveSecret('APP_KMS_KEY_HEX', '');
+    throw new Error('APP_KMS_KEY_HEX must be 64 hex characters in production.');
   }
   const secret = process.env['APP_AUTH_SECRET']?.trim() || DEFAULT_DEV_SEED;
   return createHash('sha256').update(secret).digest();

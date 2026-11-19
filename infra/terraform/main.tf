@@ -238,7 +238,9 @@ resource "google_cloud_run_v2_service" "app" {
           cpu    = "1"
           memory = "1Gi"
         }
-        cpu_idle = true
+        # Always-allocated CPU: Litestream must keep replicating while the
+        # instance is idle. With cpu_idle = true replication stalls.
+        cpu_idle = false
       }
 
       volume_mounts {

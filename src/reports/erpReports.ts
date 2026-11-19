@@ -352,11 +352,15 @@ export function generateBankReconciliation(
 
 export function reconcileBankEntry(
   db: Database,
-  input: { readonly entryId: string; readonly bankDate: string | null },
+  input: { readonly entryId: string; readonly bankDate: string | null; readonly companyId?: string },
 ): void {
   const res = db
-    .prepare('UPDATE voucher_ledger_entries SET bank_date = ? WHERE id = ?')
-    .run(input.bankDate, input.entryId);
+    .prepare(
+      `UPDATE voucher_ledger_entries SET bank_date = ?
+       WHERE id = ?
+         AND (? IS NULL OR voucher_id IN (SELECT id FROM vouchers WHERE company_id = ?))`,
+    )
+    .run(input.bankDate, input.entryId, input.companyId ?? null, input.companyId ?? null);
   if (res.changes === 0) {
     throw new ErpReportError(`Voucher ledger entry ${input.entryId} not found.`, 'NOT_FOUND');
   }

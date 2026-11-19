@@ -31,8 +31,8 @@ function openMemoryDb(): Database.Database {
 describe('Migration 9 & Postgres 16 Cloud Schema', () => {
   it('applies migration 9 with Gold+ enterprise & billing tables', () => {
     const db = openMemoryDb();
-    expect(currentVersion(db)).toBe(9);
-    expect(MIGRATIONS.length).toBe(9);
+    expect(currentVersion(db)).toBe(MIGRATIONS.length);
+    expect(MIGRATIONS.length).toBe(11);
 
     const tables = db
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
