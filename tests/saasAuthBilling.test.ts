@@ -32,17 +32,18 @@ describe('SaaS Pricing Quote & GST Calculation', () => {
       billingCycle: 'monthly',
       modules: ['accounting', 'invoicing', 'inventory', 'sales', 'purchase', 'payroll', 'analytics'],
     });
-    expect(modularFull.subtotalPaise).toBe(49_900);
-    expect(modularFull.gstPaise).toBe(8_982);
-    expect(modularFull.totalPaise).toBe(58_882);
+    // All seven modules bill as the 2499 bundle, not the 3493 sum of parts.
+    expect(modularFull.subtotalPaise).toBe(249_900);
+    expect(modularFull.gstPaise).toBe(44_982);
+    expect(modularFull.totalPaise).toBe(294_882);
 
     const annualCa = computePlanQuote({
       planCode: 'ca_enterprise',
       billingCycle: 'annual',
       modules: ['accounting'],
     });
-    // 999 * 12 * 0.8 = 9590.4 -> 9590 INR = 959000 paise
-    expect(annualCa.subtotalPaise).toBe(959_000);
+    // 2999 * 12 * 0.8 = 28790.4 -> 28790 INR = 2879000 paise
+    expect(annualCa.subtotalPaise).toBe(2_879_000);
   });
 });
 
@@ -204,7 +205,7 @@ describe('SaaS Checkout, GST Tax Invoices, Webhooks & Free Voucher Quota', () =>
         sandboxConfirm: { paymentId: string; signature: string };
       };
       expect(ord1.ok).toBe(true);
-      expect(ord1.totalPaise).toBe(Math.round((149 + 50 + 75) * 100 * 1.18));
+      expect(ord1.totalPaise).toBe(Math.round((999 + 399 + 499) * 100 * 1.18));
 
       const ord2 = (await fetch(`${base}/api/billing/checkout`, {
         method: 'POST',

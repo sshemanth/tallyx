@@ -21,8 +21,28 @@ import {
   computePlanQuote,
   normalizePlanModules,
 } from '../domain/plans.js';
+import { isProduction, resolveSecret } from './runtimeConfig.js';
 
 export type PspProvider = 'razorpay' | 'stripe' | 'sandbox';
+
+/** Days a lapsed paid subscription keeps working before it drops to Free. */
+export const PAST_DUE_GRACE_DAYS = 7;
+
+const VALID_PLAN_CODES: ReadonlySet<string> = new Set([
+  'free',
+  'starter',
+  'modular',
+  'ca_enterprise',
+]);
+
+export function assertPlanCode(value: unknown): PlanCode {
+  if (typeof value !== 'string' || !VALID_PLAN_CODES.has(value)) {
+    throw new Error(
+      `Unknown plan '${String(value)}'. Expected one of: free, starter, modular, ca_enterprise.`,
+    );
+  }
+  return value as PlanCode;
+}
 
 export function resolvePspMode(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -40,7 +60,7 @@ export function resolvePspMode(
 }
 
 function billingHmacSecret(): string {
-  return process.env['APP_AUTH_SECRET']?.trim() || 'cleanroom-dev-jwt-secret-2026';
+  return resolveSecret('APP_AUTH_SECRET', 'cleanroom-dev-jwt-secret-2026');
 }
 
 export function computeSandboxPaymentSignature(pspOrderId: string, paymentId: string): string {
@@ -219,17 +239,41 @@ export function getOrCreateSubscription(db: Database, companyId: string): Subscr
     }
   }
 
+  // A paid period that has run out must not keep granting paid modules
+  // forever. Inside the grace window the plan still works but is flagged
+  // past_due; after the grace window the company drops to Free.
+  if (effectivePlan !== 'free' && effectiveStatus === 'active') {
+    const periodEndMs = new Date(row.current_period_end).getTime();
+    if (Number.isFinite(periodEndMs) && periodEndMs < Date.now()) {
+      const graceMs = PAST_DUE_GRACE_DAYS * 86_400_000;
+      if (Date.now() - periodEndMs > graceMs) {
+        effectivePlan = 'free';
+        effectiveStatus = 'active';
+        db.prepare(
+          `UPDATE subscriptions
+           SET plan_code = 'free', status = 'active', monthly_amount_paise = 0,
+               enabled_modules_json = '["accounting"]', updated_at = ?
+           WHERE id = ?`,
+        ).run(new Date().toISOString(), row.id);
+      } else {
+        effectiveStatus = 'past_due';
+      }
+    }
+  }
+
   const parsedMods = normalizePlanModules(
     JSON.parse(row.enabled_modules_json) as string[],
   );
 
   const { start, end } = monthRangeUtc();
+  // Count by entry timestamp, not voucher date: a back-dated voucher must not
+  // escape the monthly quota.
   const countRow = db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM vouchers
-       WHERE company_id = ? AND is_cancelled = 0 AND voucher_date BETWEEN ? AND ?`,
+       WHERE company_id = ? AND is_cancelled = 0 AND entered_at BETWEEN ? AND ?`,
     )
-    .get(companyId, start, end) as { cnt: number };
+    .get(companyId, `${start}T00:00:00.000Z`, `${end}T23:59:59.999Z`) as { cnt: number };
 
   const monthlyVoucherLimit =
     effectivePlan === 'free' ? FREE_MONTHLY_VOUCHER_LIMIT : null;
@@ -299,18 +343,23 @@ export async function createCheckoutOrder(
   },
 ): Promise<CheckoutOrderResult> {
   const quote = computePlanQuote({
-    planCode: input.planCode,
+    planCode: assertPlanCode(input.planCode),
     billingCycle: input.billingCycle,
     modules: input.modules,
   });
+
+  // Idempotency keys are client-supplied, so they are scoped to the company:
+  // one tenant must never be able to read another tenant's order by reusing
+  // the same key.
+  const scopedKey = `${companyId}::${input.idempotencyKey}`;
 
   const existing = db
     .prepare(
       `SELECT id, company_id, plan_code, billing_cycle, modules_json, amount_paise, gst_paise,
               total_paise, currency, status, psp_provider, psp_order_id
-       FROM billing_orders WHERE idempotency_key = ?`,
+       FROM billing_orders WHERE idempotency_key = ? AND company_id = ?`,
     )
-    .get(input.idempotencyKey) as
+    .get(scopedKey, companyId) as
     | {
         id: string;
         company_id: string;
@@ -346,6 +395,11 @@ export async function createCheckoutOrder(
       modules: mods,
     };
     if (existing.psp_provider === 'sandbox' && existing.psp_order_id && existing.total_paise > 0) {
+      if (isProduction()) {
+        throw new Error(
+          'This order was created in test mode and cannot be completed on this deployment. Please start a new checkout.',
+        );
+      }
       const paymentId = `pay_sbx_${existing.id.slice(0, 8)}`;
       return {
         ...base,
@@ -374,7 +428,7 @@ export async function createCheckoutOrder(
       ).run(
         orderId,
         companyId,
-        input.idempotencyKey,
+        scopedKey,
         quote.planCode,
         quote.billingCycle,
         JSON.stringify(quote.modules),
@@ -415,6 +469,12 @@ export async function createCheckoutOrder(
   }
 
   const psp = resolvePspMode();
+  if (psp.provider === 'sandbox' && isProduction()) {
+    // Never hand out a paid plan for free because a key is missing.
+    throw new Error(
+      'Online payments are not configured on this deployment. Please contact support to activate a paid plan.',
+    );
+  }
   let pspOrderId: string;
   let checkoutUrl: string | null = null;
 
@@ -441,7 +501,8 @@ export async function createCheckoutOrder(
     });
     if (!resp.ok) {
       const txt = await resp.text();
-      throw new Error(`Razorpay order creation failed (${resp.status}): ${txt}`);
+      console.error(`Razorpay order creation failed (${resp.status}): ${txt}`);
+      throw new Error('Could not start the payment. Please try again in a moment.');
     }
     const rzpJson = (await resp.json()) as { id: string };
     pspOrderId = rzpJson.id;
@@ -471,7 +532,8 @@ export async function createCheckoutOrder(
     });
     if (!resp.ok) {
       const txt = await resp.text();
-      throw new Error(`Stripe checkout session failed (${resp.status}): ${txt}`);
+      console.error(`Stripe checkout session failed (${resp.status}): ${txt}`);
+      throw new Error('Could not start the payment. Please try again in a moment.');
     }
     const stripeJson = (await resp.json()) as { id: string; url?: string };
     pspOrderId = stripeJson.id;
@@ -488,7 +550,7 @@ export async function createCheckoutOrder(
   ).run(
     orderId,
     companyId,
-    input.idempotencyKey,
+    scopedKey,
     quote.planCode,
     quote.billingCycle,
     JSON.stringify(quote.modules),
@@ -530,23 +592,42 @@ export async function createCheckoutOrder(
   return result;
 }
 
+/**
+ * Next GST invoice number for Tallyx's own sales invoice, allocated inside the
+ * caller's transaction from a dedicated sequence so two simultaneous payments
+ * can never share a number. Resets each Indian financial year (Apr-Mar).
+ */
 function nextGstInvoiceNumber(db: Database): string {
-  const year = new Date().getUTCFullYear();
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+  const fyStart = month >= 4 ? year : year - 1;
+  const fyLabel = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+
+  db.prepare(
+    `INSERT INTO billing_invoice_sequence (financial_year, last_number) VALUES (?, 0)
+     ON CONFLICT(financial_year) DO NOTHING`,
+  ).run(fyLabel);
+  db.prepare(
+    `UPDATE billing_invoice_sequence SET last_number = last_number + 1 WHERE financial_year = ?`,
+  ).run(fyLabel);
   const row = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM billing_orders WHERE invoice_number IS NOT NULL`)
-    .get() as { cnt: number };
-  return `TX-INV-${year}-${String(row.cnt + 1).padStart(4, '0')}`;
+    .prepare(`SELECT last_number FROM billing_invoice_sequence WHERE financial_year = ?`)
+    .get(fyLabel) as { last_number: number };
+  return `TX-INV-${fyLabel}-${String(row.last_number).padStart(4, '0')}`;
 }
 
 export function fulfillOrderByPspOrderId(
   db: Database,
   pspOrderId: string,
   pspPaymentId: string,
+  payment?: { readonly paidAmountMinor?: number | undefined; readonly paidCurrency?: string | undefined },
 ): { readonly ok: boolean; readonly orderId: string; readonly invoiceNumber: string } {
   return db.transaction(() => {
     const order = db
       .prepare(
-        `SELECT id, company_id, plan_code, billing_cycle, modules_json, status, invoice_number, psp_provider
+        `SELECT id, company_id, plan_code, billing_cycle, modules_json, status, invoice_number, psp_provider,
+                total_paise, currency
          FROM billing_orders WHERE psp_order_id = ?`,
       )
       .get(pspOrderId) as
@@ -559,6 +640,8 @@ export function fulfillOrderByPspOrderId(
           status: string;
           invoice_number: string | null;
           psp_provider: PspProvider;
+          total_paise: number;
+          currency: string;
         }
       | undefined;
 
@@ -568,6 +651,22 @@ export function fulfillOrderByPspOrderId(
 
     if (order.status === 'paid' && order.invoice_number) {
       return { ok: true, orderId: order.id, invoiceNumber: order.invoice_number };
+    }
+
+    // A capture must match the order it claims to pay. Without this check a
+    // one-rupee payment could activate an annual enterprise plan.
+    if (payment) {
+      if (payment.paidAmountMinor === undefined || payment.paidCurrency === undefined) {
+        throw new Error('Payment amount and currency are required to fulfil an order.');
+      }
+      if (
+        payment.paidAmountMinor !== order.total_paise ||
+        payment.paidCurrency.toUpperCase() !== order.currency.toUpperCase()
+      ) {
+        throw new Error(
+          `Payment does not match order ${order.id}: expected ${order.total_paise} ${order.currency}, got ${payment.paidAmountMinor} ${payment.paidCurrency}.`,
+        );
+      }
     }
 
     const invoiceNumber = order.invoice_number ?? nextGstInvoiceNumber(db);
@@ -644,6 +743,11 @@ export function verifyAndCapturePayment(
         rzpSecret,
       );
   } else if (order.psp_provider === 'sandbox') {
+    if (isProduction()) {
+      throw new Error(
+        'Test-mode orders cannot be completed on this deployment. Please start a new checkout.',
+      );
+    }
     const expected = computeSandboxPaymentSignature(input.pspOrderId, input.pspPaymentId);
     const a = Buffer.from(input.signature.trim());
     const b = Buffer.from(expected);
@@ -656,6 +760,8 @@ export function verifyAndCapturePayment(
     throw new Error('Payment signature verification failed.');
   }
 
+  // The browser-reported capture carries no amount, so the order total is the
+  // authority here; the webhook path additionally checks the captured amount.
   return fulfillOrderByPspOrderId(db, input.pspOrderId, input.pspPaymentId);
 }
 
@@ -668,6 +774,8 @@ export function acceptAndProcessWebhook(
     readonly payloadJson: string;
     readonly pspOrderId?: string | undefined;
     readonly pspPaymentId?: string | undefined;
+    readonly paidAmountMinor?: number | undefined;
+    readonly paidCurrency?: string | undefined;
   },
 ): { readonly deduplicated: boolean; readonly processed: boolean } {
   const existing = db
@@ -702,11 +810,29 @@ export function acceptAndProcessWebhook(
       input.eventType === 'checkout.session.expired';
 
     if (isSuccess && input.pspOrderId) {
-      fulfillOrderByPspOrderId(
-        db,
-        input.pspOrderId,
-        input.pspPaymentId || `wh_${input.eventId}`,
-      );
+      try {
+        fulfillOrderByPspOrderId(db, input.pspOrderId, input.pspPaymentId || `wh_${input.eventId}`, {
+          paidAmountMinor: input.paidAmountMinor,
+          paidCurrency: input.paidCurrency,
+        });
+      } catch (err) {
+        // A capture that does not match its order is recorded and left
+        // pending for manual review, never silently activated.
+        console.error(
+          `Webhook ${input.eventId} (${input.eventType}) could not fulfil order ${input.pspOrderId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        db.prepare(
+          `UPDATE billing_webhook_inbox SET status = 'dead_letter', last_error = ?, processed_at = ?
+           WHERE event_id = ?`,
+        ).run(
+          err instanceof Error ? err.message : String(err),
+          new Date().toISOString(),
+          input.eventId,
+        );
+        return { deduplicated: false, processed: false };
+      }
     } else if (isFailure && input.pspOrderId) {
       db.prepare(`UPDATE billing_orders SET status = 'failed' WHERE psp_order_id = ? AND status = 'pending'`).run(
         input.pspOrderId,

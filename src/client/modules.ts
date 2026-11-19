@@ -9,7 +9,7 @@ import {
   MODULE_PRICES_INR,
   type PlanModuleId,
   applyAnnualDiscountInr,
-  computeModulesMonthlyInr,
+  computePlanMonthlyInr,
   normalizePlanModules,
 } from '../domain/plans.js';
 
@@ -119,12 +119,13 @@ export function saveEnabledModules(modules: readonly ModuleId[]): ModuleId[] {
 }
 
 export function estimateMonthlyPrice(modules: readonly ModuleId[]): number {
-  return computeModulesMonthlyInr(modules);
+  // Uses the bundle price when every module is selected.
+  return computePlanMonthlyInr(modules);
 }
 
 export function estimateAnnualMonthlyEquivalent(modules: readonly ModuleId[]): {
   readonly annualTotalInr: number;
   readonly effectiveMonthlyInr: number;
 } {
-  return applyAnnualDiscountInr(computeModulesMonthlyInr(modules));
+  return applyAnnualDiscountInr(computePlanMonthlyInr(modules));
 }

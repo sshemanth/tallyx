@@ -22,19 +22,31 @@ describe('Tallyx Modular Department Configuration & SEO', () => {
     ]);
   });
 
-  it('computes accurate affordable pay-only-for-what-you-use pricing', () => {
+  it('prices each module and the full-suite bundle from one table', () => {
     const starterPrice = estimateMonthlyPrice(['accounting']);
-    expect(starterPrice).toBe(149);
+    expect(starterPrice).toBe(999);
 
     const tradingPrice = estimateMonthlyPrice(['accounting', 'invoicing', 'inventory']);
-    expect(tradingPrice).toBe(149 + 50 + 75);
+    expect(tradingPrice).toBe(999 + 399 + 499);
 
+    // A five-module shop selection never costs more than the full suite.
+    const shopPrice = estimateMonthlyPrice([
+      'accounting',
+      'invoicing',
+      'inventory',
+      'sales',
+      'purchase',
+    ]);
+    expect(shopPrice).toBe(999 + 399 + 499 + 299 + 299);
+    expect(shopPrice).toBeLessThan(2499);
+
+    // The bundle is cheaper than buying all seven separately (3493).
     const fullPrice = estimateMonthlyPrice(DEFAULT_ENABLED_MODULES);
-    expect(fullPrice).toBe(499);
+    expect(fullPrice).toBe(2499);
 
     const annual = estimateAnnualMonthlyEquivalent(DEFAULT_ENABLED_MODULES);
-    expect(annual.annualTotalInr).toBe(4790);
-    expect(annual.effectiveMonthlyInr).toBe(399);
+    expect(annual.annualTotalInr).toBe(23990);
+    expect(annual.effectiveMonthlyInr).toBe(1999);
   });
 
   it('embeds valid SoftwareApplication and FAQPage JSON-LD in index.html', () => {
