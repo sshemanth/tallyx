@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { LedgerMapping, TaxRegistry } from '../../domain/calculator.js';
 import { type DraftVoucherType, VoucherDraft } from '../voucherDraft.js';
+import { coachCopy, dismissCoach, isCoachDismissed, restoreCoach } from '../voucherCoach.js';
 import { type FieldHandle, NumberField, SelectField, TextField, TotalsBar } from './fields.js';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -132,6 +133,7 @@ export function VoucherScreen(props: VoucherScreenProps): JSX.Element {
   const [totals, setTotals] = useState(() => draft.totals());
   const [lineIds, setLineIds] = useState<string[]>(() => draft.lines.map((l) => l.id));
   const [activeLine, setActiveLine] = useState<string>(() => draft.lines[0]?.id ?? '');
+  const [coachOpen, setCoachOpen] = useState(() => !isCoachDismissed(props.voucherType));
 
   const refresh = useCallback(() => {
     setTotals(draft.totals());
@@ -279,6 +281,29 @@ export function VoucherScreen(props: VoucherScreenProps): JSX.Element {
         </h1>
         <span className="hint">Ctrl+A accept · Esc cancel · Alt+C calculator · Alt+G Go To</span>
       </header>
+
+      {coachOpen ? (
+        <VoucherCoach
+          type={props.voucherType}
+          onHide={() => {
+            dismissCoach(props.voucherType);
+            setCoachOpen(false);
+          }}
+        />
+      ) : (
+        <div className="guide-restore">
+          <button
+            type="button"
+            className="btn-sm"
+            onClick={() => {
+              restoreCoach(props.voucherType);
+              setCoachOpen(true);
+            }}
+          >
+            How do I fill this in?
+          </button>
+        </div>
+      )}
 
       <section className="voucher-header">
         <SelectField
@@ -540,6 +565,34 @@ export function VoucherScreen(props: VoucherScreenProps): JSX.Element {
         </button>
       </footer>
     </div>
+  );
+}
+
+function VoucherCoach(props: {
+  readonly type: DraftVoucherType;
+  readonly onHide: () => void;
+}): JSX.Element {
+  const copy = coachCopy(props.type);
+  return (
+    <section className="voucher-coach" aria-label={`How to fill in a ${props.type} voucher`}>
+      <header className="voucher-coach-head">
+        <div>
+          <span className="guide-kicker">How to fill this in</span>
+          <h2>{copy.title}</h2>
+        </div>
+        <button type="button" className="btn-sm" onClick={props.onHide}>
+          Hide
+        </button>
+      </header>
+      <ol className="voucher-coach-steps">
+        {copy.steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      <p className="voucher-coach-gotcha">
+        <strong>Worth knowing:</strong> {copy.gotcha}
+      </p>
+    </section>
   );
 }
 

@@ -6,12 +6,41 @@
  */
 
 const BASE = '/api';
+const COMPANY_STORAGE_KEY = 'tallyx.companyId';
 
-let activeCompanyId = 'demo-co';
+function readStoredCompanyId(): string {
+  try {
+    return globalThis.localStorage?.getItem(COMPANY_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+let activeCompanyId = readStoredCompanyId();
 let activeAuthToken: string | null = null;
 
+/** Listeners fired when a session is gone and the user must sign in again. */
+const authRequiredListeners = new Set<() => void>();
+
+export function onAuthRequired(listener: () => void): () => void {
+  authRequiredListeners.add(listener);
+  return () => authRequiredListeners.delete(listener);
+}
+
+function notifyAuthRequired(): void {
+  for (const listener of authRequiredListeners) listener();
+}
+
 export function setApiContext(opts: { companyId?: string; token?: string | null }): void {
-  if (opts.companyId !== undefined) activeCompanyId = opts.companyId;
+  if (opts.companyId !== undefined) {
+    activeCompanyId = opts.companyId;
+    try {
+      if (opts.companyId) globalThis.localStorage?.setItem(COMPANY_STORAGE_KEY, opts.companyId);
+      else globalThis.localStorage?.removeItem(COMPANY_STORAGE_KEY);
+    } catch {
+      // Storage can be unavailable (private mode); the in-memory value still works.
+    }
+  }
   if (opts.token !== undefined) activeAuthToken = opts.token;
 }
 
@@ -20,10 +49,8 @@ export function getActiveCompanyId(): string {
 }
 
 function buildHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = {
-    'X-Company-Id': activeCompanyId,
-    ...extra,
-  };
+  const headers: Record<string, string> = { ...extra };
+  if (activeCompanyId) headers['X-Company-Id'] = activeCompanyId;
   if (activeAuthToken) {
     headers['Authorization'] = `Bearer ${activeAuthToken}`;
   }
@@ -35,13 +62,14 @@ async function trySilentRefresh(): Promise<boolean> {
     const res = await fetch(`${BASE}/auth/refresh`, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'X-Company-Id': activeCompanyId },
-      body: JSON.stringify({ companyId: activeCompanyId }),
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(activeCompanyId ? { companyId: activeCompanyId } : {}),
     });
     if (!res.ok) return false;
-    const body = (await res.json()) as { ok?: boolean; token?: string };
+    const body = (await res.json()) as { ok?: boolean; token?: string; companyId?: string };
     if (body.ok && body.token) {
       activeAuthToken = body.token;
+      if (body.companyId) setApiContext({ companyId: body.companyId });
       return true;
     }
     return false;
@@ -58,6 +86,7 @@ async function get<T>(path: string, retry = true): Promise<T> {
   if (res.status === 401 && retry && !path.startsWith('/auth/')) {
     const refreshed = await trySilentRefresh();
     if (refreshed) return get<T>(path, false);
+    notifyAuthRequired();
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -76,6 +105,7 @@ async function post<T>(path: string, body: unknown, retry = true): Promise<T> {
   if (res.status === 401 && retry && !path.startsWith('/auth/')) {
     const refreshed = await trySilentRefresh();
     if (refreshed) return post<T>(path, body, false);
+    notifyAuthRequired();
   }
   const json = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(json.error ?? `Request failed: ${res.status}`);
@@ -100,9 +130,7 @@ export interface Health {
   company: { id: string; name: string } | null;
   seeded: boolean;
   cloudMode?: string;
-  requireAuth?: boolean;
   hideDemoLogin?: boolean;
-  pspProvider?: 'razorpay' | 'stripe' | 'sandbox';
 }
 
 export interface SubscriptionSummary {
@@ -859,7 +887,8 @@ export const api = {
   logout: () => post<{ ok: boolean }>('/auth/logout', {}),
   changePassword: (body: { currentPassword: string; newPassword: string }) =>
     post<{ ok: boolean }>('/auth/change-password', body),
-  me: () => get<{ authenticated: boolean; user: AuthUser | null; companyId: string }>('/auth/me'),
+  me: () =>
+    get<{ authenticated: boolean; user: AuthUser | null; companyId: string | null }>('/auth/me'),
 
   billingSubscription: () => get<SubscriptionSummary>('/billing/subscription'),
   billingInvoices: () => get<BillingInvoiceRecord[]>('/billing/invoices'),

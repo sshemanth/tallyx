@@ -1148,3 +1148,228 @@ button {
     padding: 0;
   }
 }
+
+/* ── Beta badge ─────────────────────────────────────────────────────── */
+.beta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: #E6F2FD;
+  color: #0077E6;
+  border: 1px solid #BBDDFA;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+/* ── First-run guide ────────────────────────────────────────────────── */
+.guide-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  margin-bottom: 18px;
+}
+
+.guide-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.guide-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.guide-head h2 {
+  margin: 4px 0 4px;
+  font-size: 19px;
+  color: var(--text);
+}
+
+.guide-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guide-step {
+  display: grid;
+  grid-template-columns: 26px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+}
+
+.guide-step.next {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.guide-step.done {
+  opacity: 0.62;
+}
+
+.guide-step-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.guide-step.next .guide-step-num {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.guide-step.done .guide-step-num {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.guide-step-body h3 {
+  margin: 0 0 2px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.guide-step-body p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.guide-step-body .guide-why {
+  color: var(--text-muted);
+  opacity: 0.85;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.guide-step-btn {
+  padding: 7px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.guide-step-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.guide-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.guide-foot kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.guide-restore {
+  margin-bottom: 14px;
+}
+
+@media (max-width: 720px) {
+  .guide-step {
+    grid-template-columns: 26px 1fr;
+  }
+  .guide-step-btn {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+/* ── Voucher coach ──────────────────────────────────────────────────── */
+.voucher-coach {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+
+.voucher-coach-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+
+.voucher-coach-head h2 {
+  margin: 3px 0 0;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.voucher-coach-steps {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.voucher-coach-steps li {
+  margin-bottom: 3px;
+}
+
+.voucher-coach-gotcha {
+  margin: 0;
+  padding: 8px 11px;
+  background: var(--accent-soft);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}

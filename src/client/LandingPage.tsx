@@ -1,12 +1,13 @@
 /**
  * Tallyx Marketing Website (`/`): bright, clean, SEO-ready site built around
- * plain language, modular pricing (Free ₹0 to ₹499/mo), and direct product proof.
+ * plain language, modular pricing (Free ₹0 to the full suite), and direct product proof.
  */
 
 import { useState } from 'react';
 import {
   CA_ENTERPRISE_MONTHLY_INR,
   FREE_MONTHLY_VOUCHER_LIMIT,
+  MODULE_PRICES_INR,
   applyAnnualDiscountInr,
 } from '../domain/plans.js';
 import {
@@ -28,12 +29,12 @@ interface LandingPageProps {
   readonly onLaunchApp: (opts?: LaunchAppOptions) => void;
 }
 
-type PolicyKind = 'privacy' | 'terms' | 'refund' | null;
+export type PolicyKind = 'privacy' | 'terms' | 'refund' | null;
 
 const FAQS: ReadonlyArray<{ readonly q: string; readonly a: string }> = [
   {
-    q: 'How fast can we migrate existing company data from TallyPrime into Tallyx?',
-    a: 'Most businesses migrate in under 10 minutes. Export your TallyPrime Masters and Vouchers as XML or Excel, upload them inside Tallyx, and Tallyx maps Ledgers, Stock Groups, GSTINs, and opening balances while checking debit-credit balance.',
+    q: 'How fast can we migrate our existing company data into Tallyx?',
+    a: 'Most businesses migrate in under 10 minutes. Export your existing masters and vouchers as XML or Excel from your current software, upload them inside Tallyx, and Tallyx maps ledgers, stock groups, GSTINs, and opening balances while checking that debits and credits balance.',
   },
   {
     q: 'Does Tallyx support Indian GST, GSTR-1, GSTR-2B reconciliation, GSTR-3B, and e-Invoicing?',
@@ -44,8 +45,8 @@ const FAQS: ReadonlyArray<{ readonly q: string; readonly a: string }> = [
     a: 'Yes. Tallyx keeps F4 to F9 voucher hotkeys, F1 to F7 and F10 report keys, Ctrl+A to save, Esc to go back, Alt+G Go To search, and the Alt+C inline calculator.',
   },
   {
-    q: 'How does zero-knowledge encryption protect our financial records?',
-    a: 'Sensitive fields including employee PAN and bank account numbers are encrypted with AES-256-GCM before storage, and every accounting change is appended to an immutable SHA-256 hash chain with optional WORM cloud anchoring.',
+    q: 'How is our financial data protected?',
+    a: 'Traffic is encrypted in transit with TLS, company books are isolated by tenant ID, and sensitive identifiers such as employee PAN and bank account numbers are encrypted at rest with AES-256-GCM. Every accounting change is appended to an immutable SHA-256 hash chain with optional WORM cloud anchoring.',
   },
   {
     q: 'What happens if our office internet drops while billing customers?',
@@ -53,7 +54,7 @@ const FAQS: ReadonlyArray<{ readonly q: string; readonly a: string }> = [
   },
   {
     q: 'How does the Free plan and modular pricing work?',
-    a: 'You can start on the Free Forever plan (up to 50 vouchers/month with Core Accounting and GST) with no card required, or pick only the departments you need starting at ₹149/month.',
+    a: 'You can start on the Free Forever plan (up to 50 vouchers/month with Core Accounting and GST) with no card required, or pick only the departments you need starting at ₹999/month. All seven departments together are ₹2499/month, or ₹1999/month billed annually.',
   },
 ];
 
@@ -78,8 +79,8 @@ const COMPARISON_ROWS: ReadonlyArray<{
     legacy: 'Fixed menus showing inventory, payroll, and manufacturing toggles even when unused',
   },
   {
-    feature: 'Zero-Knowledge Privacy',
-    tallyx: 'AES-256-GCM field encryption plus an append-only SHA-256 hash chain and WORM anchors',
+    feature: 'Encrypted &amp; Auditable',
+    tallyx: 'TLS in transit, AES-256-GCM field encryption, tenant-isolated books, plus an append-only SHA-256 hash chain and WORM anchors',
     legacy: 'Local unencrypted backup files vulnerable to unlogged backdated edits',
   },
   {
@@ -89,7 +90,7 @@ const COMPARISON_ROWS: ReadonlyArray<{
   },
 ];
 
-const POLICY_COPY: Record<Exclude<PolicyKind, null>, { readonly title: string; readonly body: string }> = {
+export const POLICY_COPY: Record<Exclude<PolicyKind, null>, { readonly title: string; readonly body: string }> = {
   privacy: {
     title: 'Privacy Policy & Data Protection',
     body: 'Tallyx stores your company books strictly isolated by tenant ID. Sensitive employee PAN and bank account identifiers are encrypted with AES-256-GCM. We never sell, rent, or use your accounting ledgers to train public models. You can export all vouchers, masters, and audit hashes in standard JSON/CSV at any time.',
@@ -117,7 +118,12 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
   const caAnnual = applyAnnualDiscountInr(CA_ENTERPRISE_MONTHLY_INR);
   const caDisplay = annual ? caAnnual.effectiveMonthlyInr : CA_ENTERPRISE_MONTHLY_INR;
 
-  const starterMonthly = 149;
+  const starterMonthly = MODULE_PRICES_INR.accounting;
+  const cheapestAddOn = Math.min(
+    ...Object.entries(MODULE_PRICES_INR)
+      .filter(([id]) => id !== 'accounting')
+      .map(([, price]) => price),
+  );
   const hiddenCount = TALLYX_MODULES.length - props.enabledModules.length;
 
   function toggleModule(id: ModuleId): void {
@@ -143,13 +149,14 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
               alt="Tallyx logo — modern modular accounting software"
               className="tx-brand-logo"
             />
+            <span className="tx-beta-pill">Beta</span>
           </a>
 
           <nav className="tx-nav-links" aria-label="Primary Navigation">
             <a href="#features">Features</a>
             <a href="#modules">Modular Suite</a>
             <a href="#security">Security</a>
-            <a href="#compare">Compare vs. TallyPrime</a>
+            <a href="#compare">Why Tallyx</a>
             <a href="#pricing">Pricing</a>
           </nav>
 
@@ -192,7 +199,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
             Security
           </a>
           <a href="#compare" onClick={() => setMobileOpen(false)}>
-            Compare vs. TallyPrime
+            Why Tallyx
           </a>
           <a href="#pricing" onClick={() => setMobileOpen(false)}>
             Pricing
@@ -230,7 +237,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
               </h1>
               <p className="tx-hero-sub">
                 All the keyboard-driven speed your CA loves, upgraded with modular departments,
-                real-time cloud access, and zero-knowledge data encryption.
+                real-time cloud access, and bank-grade encryption with a tamper-evident audit trail.
               </p>
 
               <div className="tx-hero-ctas">
@@ -259,7 +266,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                   <strong className="tx-check">✓</strong> Classic F4–F9 CA hotkeys
                 </span>
                 <span>
-                  <strong className="tx-check">✓</strong> Modules from ₹50/mo
+                  <strong className="tx-check">✓</strong> Add-on modules from ₹{cheapestAddOn}/mo
                 </span>
               </div>
             </div>
@@ -428,7 +435,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
               <h2>Turn off modules you don’t use so screens stay calm</h2>
               <p>
                 Pick only the departments your business runs today. Base Accounting &amp; GST starts
-                at ₹{starterMonthly}/mo, and add-ons start at ₹50/mo each.
+                at ₹{starterMonthly}/mo, and add-on modules start at ₹{cheapestAddOn}/mo each.
               </p>
             </header>
 
@@ -438,7 +445,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                 className="tx-preset-btn"
                 onClick={() => applyPreset(['accounting', 'invoicing'])}
               >
-                Service / Freelancer (₹199/mo)
+                Service / Freelancer (₹{estimateMonthlyPrice(['accounting', 'invoicing'])}/mo)
               </button>
               <button
                 type="button"
@@ -447,7 +454,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                   applyPreset(['accounting', 'invoicing', 'inventory', 'sales', 'purchase'])
                 }
               >
-                Trading &amp; Shop (₹374/mo)
+                Trading &amp; Shop (₹{estimateMonthlyPrice(['accounting', 'invoicing', 'inventory', 'sales', 'purchase'])}/mo)
               </button>
               <button
                 type="button"
@@ -464,7 +471,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                   ])
                 }
               >
-                Full Business Suite (₹499/mo)
+                Full Business Suite (₹{estimateMonthlyPrice(['accounting', 'invoicing', 'inventory', 'sales', 'purchase', 'payroll', 'analytics'])}/mo)
               </button>
             </div>
 
@@ -523,7 +530,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                   </div>
                 ) : (
                   <div className="tx-hidden-banner">
-                    <span>All 7 departments active for ₹499/mo (14 days free)</span>
+                    <span>All 7 departments active for ₹{modularMonthly}/mo (14 days free)</span>
                     <span>Full Suite</span>
                   </div>
                 )}
@@ -566,11 +573,11 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
         <section id="compare" className="tx-section">
           <div className="tx-container">
             <header className="tx-section-head">
-              <span className="tx-kicker">Side-by-Side Comparison</span>
-              <h2>Why teams switch from TallyPrime to Tallyx</h2>
+              <span className="tx-kicker">What You Get</span>
+              <h2>Built for how Indian businesses actually keep books</h2>
               <p>
-                Keep the voucher shortcuts and double-entry reliability while moving your team to
-                clean web screens and lower monthly costs.
+                Keep the fast voucher entry and double-entry discipline your team already knows,
+                with clean web screens, live reports and no server to maintain.
               </p>
             </header>
 
@@ -582,7 +589,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                     <th scope="col" className="tx-col-tallyx">
                       Tallyx Cloud
                     </th>
-                    <th scope="col">Legacy Desktop Accounting (TallyPrime)</th>
+                    <th scope="col">Desktop Accounting Software</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -606,12 +613,12 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
           </div>
         </section>
 
-        {/* ── Trust & Zero-Knowledge Security Bento ───────────────────── */}
+        {/* ── Trust, Encryption & Audit Bento ─────────────────────────── */}
         <section id="security" className="tx-section tx-section-tint">
           <div className="tx-container">
             <header className="tx-section-head">
-              <span className="tx-kicker">Zero-Knowledge Security &amp; Audit</span>
-              <h2>Your books belong only to you. Not even Tallyx can read your data.</h2>
+              <span className="tx-kicker">Encryption, Isolation &amp; Audit</span>
+              <h2>Your books belong only to you. Isolated, encrypted, and fully auditable.</h2>
               <p>
                 Built for statutory audit rigor, multi-branch permission control, and verifiable
                 financial records.
@@ -732,9 +739,12 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                     </span>
                   </div>
                   <p style={{ fontSize: '13px', color: '#475569', margin: '0 0 16px' }}>
-                    {props.enabledModules.length} active module
-                    {props.enabledModules.length > 1 ? 's' : ''} (all 7 only ₹499/mo
-                    {annual ? ' → ₹399 billed yearly' : ''})
+                    {props.enabledModules.length === 7
+                      ? 'All 7 departments, billed as one bundle'
+                      : `${props.enabledModules.length} active module${props.enabledModules.length > 1 ? 's' : ''} · all 7 for ₹${estimateMonthlyPrice(['accounting', 'invoicing', 'inventory', 'sales', 'purchase', 'payroll', 'analytics'])}/mo`}
+                    {annual
+                      ? ` → ₹${applyAnnualDiscountInr(estimateMonthlyPrice(['accounting', 'invoicing', 'inventory', 'sales', 'purchase', 'payroll', 'analytics'])).effectiveMonthlyInr}/mo billed yearly`
+                      : ''}
                   </p>
                   <ul className="tx-price-list">
                     <li>✓ Unlimited vouchers &amp; automatic tax GST splits</li>
@@ -800,7 +810,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
             <header className="tx-section-head">
               <span className="tx-kicker">Frequently Asked Questions</span>
               <h2>Migration, GST Compliance &amp; Offline Sync Explained</h2>
-              <p>Common questions from business owners and CAs switching from TallyPrime.</p>
+              <p>Common questions from business owners and Chartered Accountants before they start.</p>
             </header>
 
             <div className="tx-faq-list">
@@ -829,6 +839,9 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                 Modular cloud accounting, GST, and business operations built for growing Indian
                 businesses and Chartered Accountants.
               </p>
+              <p style={{ fontSize: '12.5px', color: '#64748B', maxWidth: '300px', margin: '8px 0 0' }}>
+                A product of <strong style={{ color: '#0B2545' }}>Cipher Suite Solutions</strong>.
+              </p>
             </div>
 
             <div>
@@ -841,7 +854,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
                   <a href="#modules">7-Module Suite</a>
                 </li>
                 <li>
-                  <a href="#pricing">Plans (Free to ₹999)</a>
+                  <a href="#pricing">Plans (Free to ₹{CA_ENTERPRISE_MONTHLY_INR})</a>
                 </li>
                 <li>
                   <button
@@ -859,7 +872,7 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
               <h4>Compare &amp; Legal</h4>
               <ul>
                 <li>
-                  <a href="#compare">Tallyx vs. TallyPrime</a>
+                  <a href="#compare">Why Tallyx</a>
                 </li>
                 <li>
                   <button
@@ -920,7 +933,10 @@ export function LandingPage(props: LandingPageProps): JSX.Element {
           </div>
 
           <div className="tx-footer-bottom">
-            <span>© {new Date().getFullYear()} Tallyx. Exact 4-decimal double-entry accounting.</span>
+            <span>
+              © {new Date().getFullYear()} Cipher Suite Solutions. Tallyx is a Cipher Suite Solutions
+              product.
+            </span>
             <span>Razorpay &amp; Stripe Ready · AES-256-GCM · GSTR-1 / 2B / 3B</span>
           </div>
         </div>
