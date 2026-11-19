@@ -17,6 +17,7 @@
     "balance-sheet": "tsx src/cli.ts balance-sheet",
     "stock": "tsx src/cli.ts stock",
     "gstr1": "tsx src/cli.ts gstr1",
+    "build": "vite build",
     "web": "concurrently -n api,web -c blue,green \"npm:web:api\" \"npm:web:client\"",
     "web:api": "tsx watch src/server.ts",
     "web:client": "vite",
