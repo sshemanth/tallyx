@@ -672,6 +672,13 @@ export function createApp(options: ServerOptions): express.Express {
         paidAmountMinor: paymentEntity?.amount,
         paidCurrency: paymentEntity?.currency,
       });
+      // A verified event we could not fulfil (amount mismatch, unknown order) is
+      // recorded as dead_letter. Answer 5xx so Razorpay retries: a legitimate
+      // payment must not be lost because of a transient or fixable mismatch.
+      if (!result.processed && !result.deduplicated) {
+        res.status(500).json({ ok: false, ...result });
+        return;
+      }
       res.json({ ok: true, ...result });
     } catch (error) {
       console.error(`Razorpay webhook failed: ${message(error)}`);
