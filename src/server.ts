@@ -15,10 +15,11 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Database } from 'better-sqlite3';
 
 import { createAuditAnchor, verifyAuditWithAnchors } from './db/auditAnchor.js';
-import { DEMO_COMPANY_ID, openDatabase, seedDemoCompany } from './db/bootstrap.js';
+import { DEMO_COMPANY_ID, maybeSeedDemoOnStartup, openDatabase } from './db/bootstrap.js';
 import { decryptField, encryptField, maskSecret } from './db/cloudCrypto.js';
 import {
   acceptAndProcessWebhook,
+  assertPlanCode,
   cancelSubscriptionToFree,
   checkVoucherQuota,
   createCheckoutOrder,
@@ -43,8 +44,9 @@ import {
   rotateRefreshSession,
   verifyAuthToken,
 } from './db/companyService.js';
-import { type BillingCycle, type PlanCode, normalizePlanModules } from './domain/plans.js';
+import { type BillingCycle, type PlanCode, type PlanModuleId, normalizePlanModules } from './domain/plans.js';
 import { resolveCloudSqlConfig } from './db/postgresSchema.js';
+import { assertProductionSecrets, isProduction } from './db/runtimeConfig.js';
 import {
   type LedgerEntryMetaInput,
   cancelVoucher,
@@ -150,6 +152,33 @@ function resolveCompanyId(req: Request): string {
   );
 }
 
+/**
+ * The company a request is allowed to act on.
+ *
+ * An explicit header/query value is used only when the caller is a member of
+ * it; otherwise the caller's first company is used. Anonymous callers never
+ * get a company: the global guard rejects them before this matters.
+ */
+function resolveCompanyForUser(
+  db: Database,
+  req: Request,
+  userId: string,
+): string | null {
+  const requested = str(req.header('x-company-id')) ?? str(req.query['companyId']);
+  if (requested && getUserRoleForCompany(db, userId, requested)) {
+    return requested;
+  }
+  const first = db
+    .prepare(
+      `SELECT m.company_id AS id
+       FROM company_memberships m JOIN users u ON u.id = m.user_id
+       WHERE m.user_id = ? AND u.is_active = 1
+       ORDER BY m.created_at ASC LIMIT 1`,
+    )
+    .get(userId) as { id: string } | undefined;
+  return first?.id ?? null;
+}
+
 function resolveActivePeriodId(db: Database, companyId: string): string {
   const open = db
     .prepare(
@@ -173,6 +202,28 @@ function resolveActivePeriodId(db: Database, companyId: string): string {
 // App
 // ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * Assert that a referenced master record belongs to the active company.
+ *
+ * Object IDs are guessable (and seeded ones are predictable), so every
+ * reference coming from a request body is checked before it is written.
+ */
+function assertOwned(
+  db: Database,
+  table: 'ledgers' | 'groups' | 'voucher_types' | 'series_counters' | 'warehouses' | 'stock_items' | 'cost_centres',
+  id: string | undefined | null,
+  companyId: string,
+  label: string,
+): void {
+  if (id === undefined || id === null || id === '') return;
+  const row = db
+    .prepare(`SELECT id FROM ${table} WHERE id = ? AND company_id = ?`)
+    .get(id, companyId) as { id: string } | undefined;
+  if (!row) {
+    throw new Error(`${label} '${id}' does not belong to this company.`);
+  }
+}
+
 export interface ServerOptions {
   readonly db: Database;
   readonly staticDir?: string | undefined;
@@ -181,6 +232,13 @@ export interface ServerOptions {
 export function createApp(options: ServerOptions): express.Express {
   const { db } = options;
   const app = express();
+
+  // Behind Cloudflare -> Cloud Run there is one proxy hop. Without this, every
+  // request shares the proxy's IP and one attacker can exhaust the login
+  // limiter for everybody.
+  const trustProxy = process.env['TRUST_PROXY']?.trim();
+  app.set('trust proxy', trustProxy ? Number(trustProxy) || trustProxy : 1);
+  app.disable('x-powered-by');
 
   app.use(
     express.json({
@@ -206,27 +264,29 @@ export function createApp(options: ServerOptions): express.Express {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isProduction()) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
   app.options('*', (_req, res) => res.sendStatus(204));
 
   // Simple sliding-window rate limiter on auth brute-force endpoints
   const authRateBuckets = new Map<string, number[]>();
-  const checkAuthRateLimit = (ip: string): boolean => {
+  const checkAuthRateLimit = (key: string): boolean => {
     const now = Date.now();
-    const hits = (authRateBuckets.get(ip) ?? []).filter((t) => now - t < 60_000);
-    if (hits.length >= 30) return false;
+    const hits = (authRateBuckets.get(key) ?? []).filter((t) => now - t < 60_000);
+    if (hits.length >= 30) {
+      authRateBuckets.set(key, hits);
+      return false;
+    }
     hits.push(now);
-    authRateBuckets.set(ip, hits);
+    authRateBuckets.set(key, hits);
     return true;
   };
 
   // Attach tenant company & optional JWT auth context (Bearer or HttpOnly cookie)
   app.use((req: RequestWithContext, _res: Response, next: NextFunction) => {
-    const companyId = resolveCompanyId(req);
-    req.companyId = companyId;
-    req.authUser = null;
-
     const authHeader = req.header('authorization');
     const cookies = parseCookies(req.header('cookie'));
     const token =
@@ -234,11 +294,14 @@ export function createApp(options: ServerOptions): express.Express {
         ? authHeader.slice(7).trim()
         : cookies['tallyx_access'];
 
+    req.authUser = null;
     if (token) {
       const payload = verifyAuthToken(token);
       if (payload) {
-        const role = getUserRoleForCompany(db, payload.sub, companyId);
-        if (role) {
+        const companyId = resolveCompanyForUser(db, req, payload.sub);
+        const role = companyId ? getUserRoleForCompany(db, payload.sub, companyId) : null;
+        if (companyId && role) {
+          req.companyId = companyId;
           req.authUser = {
             userId: payload.sub,
             email: payload.email,
@@ -248,25 +311,81 @@ export function createApp(options: ServerOptions): express.Express {
         }
       }
     }
+    if (!req.companyId) {
+      req.companyId = str(req.header('x-company-id')) ?? str(req.query['companyId']) ?? DEMO_COMPANY_ID;
+    }
+    next();
+  });
+
+  // ── Global authentication guard ──────────────────────────────────────
+  // Everything under /api is private except the handful of endpoints needed
+  // to obtain a session, report health, and receive PSP webhooks.
+  const PUBLIC_API: ReadonlyArray<{ method: string; path: string }> = [
+    { method: 'GET', path: '/api/health' },
+    { method: 'POST', path: '/api/auth/login' },
+    { method: 'POST', path: '/api/auth/register' },
+    { method: 'POST', path: '/api/auth/refresh' },
+    { method: 'POST', path: '/api/auth/logout' },
+    { method: 'GET', path: '/api/auth/me' },
+    { method: 'POST', path: '/api/billing/webhooks/razorpay' },
+    { method: 'POST', path: '/api/billing/webhooks/stripe' },
+  ];
+
+  app.use('/api', (req: RequestWithContext, res: Response, next: NextFunction) => {
+    const path = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+    const isPublic = PUBLIC_API.some(
+      (p) => p.method === req.method && p.path.toLowerCase() === `/api${path}`.toLowerCase(),
+    );
+    if (isPublic) {
+      next();
+      return;
+    }
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    const requested = str(req.header('x-company-id')) ?? str(req.query['companyId']);
+    if (requested && requested !== req.companyId) {
+      res.status(403).json({ error: 'You do not have access to this company.' });
+      return;
+    }
     next();
   });
 
   const requirePerm = (perm: Permission) => {
     return (req: RequestWithContext, res: Response, next: NextFunction): void => {
-      const strict = process.env['REQUIRE_AUTH'] === 'true';
-      const prodTenantProtected =
-        process.env['NODE_ENV'] === 'production' && req.companyId !== DEMO_COMPANY_ID;
       if (!req.authUser) {
-        if (strict || prodTenantProtected) {
-          res.status(401).json({ error: 'Authentication required.' });
-          return;
-        }
-        next();
+        res.status(401).json({ error: 'Authentication required.' });
         return;
       }
       if (!hasPermission(req.authUser.role, perm)) {
         res.status(403).json({
           error: `Role '${req.authUser.role}' lacks '${perm}' permission.`,
+        });
+        return;
+      }
+      next();
+    };
+  };
+
+  /**
+   * Paid modules are enforced here, on the server, because the client's module
+   * list is only a UI preference. Free always includes accounting.
+   */
+  const requireModule = (moduleId: PlanModuleId) => {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const ctx = req as RequestWithContext;
+      if (!ctx.authUser) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const sub = getOrCreateSubscription(db, ctx.companyId!);
+      if (!sub.enabledModules.includes(moduleId)) {
+        res.status(402).json({
+          ok: false,
+          code: 'MODULE_NOT_IN_PLAN',
+          module: moduleId,
+          error: `The ${moduleId} module is not included in your ${sub.planCode} plan. Upgrade in Billing & Plans to use it.`,
         });
         return;
       }
@@ -280,23 +399,24 @@ export function createApp(options: ServerOptions): express.Express {
       .prepare('SELECT id, name FROM companies WHERE id = ?')
       .get(DEMO_COMPANY_ID) as { id: string; name: string } | undefined;
     const cloudSql = resolveCloudSqlConfig();
-    const psp = resolvePspMode();
     res.json({
       ok: true,
       company: company ?? null,
       seeded: company !== undefined,
       cloudMode: cloudSql.enabled ? 'cloud-sql-postgres' : 'local-sqlite',
-      requireAuth: process.env['REQUIRE_AUTH'] === 'true',
-      hideDemoLogin: process.env['HIDE_DEMO_LOGIN'] === 'true',
-      pspProvider: psp.provider,
+      hideDemoLogin: process.env['HIDE_DEMO_LOGIN'] === 'true' || isProduction(),
     });
   });
 
   // ── Seed ─────────────────────────────────────────────────────────────
-  app.post('/api/seed', (_req: Request, res: Response) => {
+  app.post('/api/seed', (req: RequestWithContext, res: Response) => {
+    if (isProduction()) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
     try {
-      const result = seedDemoCompany(db);
-      res.json({ ok: true, companyId: result.companyId, created: result.created });
+      const result = maybeSeedDemoOnStartup(db, { NODE_ENV: 'development' });
+      res.json({ ok: true, created: result });
     } catch (error) {
       res.status(500).json({ ok: false, error: message(error) });
     }
@@ -304,12 +424,12 @@ export function createApp(options: ServerOptions): express.Express {
 
   // ── Auth & Users ─────────────────────────────────────────────────────
   app.post('/api/auth/login', (req: RequestWithContext, res: Response) => {
+    const body = (req.body ?? {}) as { email?: string; password?: string; companyId?: string };
     const ip = req.ip ?? 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(`ip:${ip}`) || (body.email && !checkAuthRateLimit(`email:${body.email.trim().toLowerCase()}`))) {
       res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
       return;
     }
-    const body = (req.body ?? {}) as { email?: string; password?: string; companyId?: string };
     const companyId = body.companyId || req.companyId || DEMO_COMPANY_ID;
     if (!body.email || !body.password) {
       res.status(400).json({ error: 'email and password are required.' });
@@ -340,7 +460,7 @@ export function createApp(options: ServerOptions): express.Express {
 
   app.post('/api/auth/register', (req: RequestWithContext, res: Response) => {
     const ip = req.ip ?? 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(`ip:${ip}`)) {
       res.status(429).json({ error: 'Too many requests. Please wait a minute.' });
       return;
     }
@@ -435,7 +555,7 @@ export function createApp(options: ServerOptions): express.Express {
 
   app.get('/api/auth/me', (req: RequestWithContext, res: Response) => {
     if (!req.authUser) {
-      res.json({ authenticated: false, user: null, companyId: req.companyId });
+      res.json({ authenticated: false, user: null, companyId: null });
       return;
     }
     res.json({ authenticated: true, user: req.authUser, companyId: req.companyId });
@@ -468,7 +588,7 @@ export function createApp(options: ServerOptions): express.Express {
         successUrl?: string;
         cancelUrl?: string;
       };
-      const planCode: PlanCode = b.planCode ?? 'modular';
+      const planCode: PlanCode = assertPlanCode(b.planCode ?? 'modular');
       const billingCycle: BillingCycle = b.billingCycle === 'annual' ? 'annual' : 'monthly';
       const modules = normalizePlanModules(b.modules ?? ['accounting']);
       const idempotencyKey = b.idempotencyKey?.trim() || `chk_${req.companyId!}_${randomUUID()}`;
@@ -531,10 +651,17 @@ export function createApp(options: ServerOptions): express.Express {
       const event = req.body as {
         id?: string;
         event?: string;
-        payload?: { payment?: { entity?: { id?: string; order_id?: string } } };
+        payload?: {
+          payment?: {
+            entity?: { id?: string; order_id?: string; amount?: number; currency?: string };
+          };
+        };
       };
       const paymentEntity = event.payload?.payment?.entity;
-      const eventId = event.id ?? `rzp_${paymentEntity?.id ?? randomUUID()}`;
+      // Razorpay retries carry the same event id in a header even when the body
+      // bytes differ, so the header is the reliable dedupe key.
+      const eventId =
+        req.header('x-razorpay-event-id') ?? event.id ?? `rzp_${paymentEntity?.id ?? randomUUID()}`;
       const result = acceptAndProcessWebhook(db, {
         eventId,
         provider: 'razorpay',
@@ -542,10 +669,13 @@ export function createApp(options: ServerOptions): express.Express {
         payloadJson: rawBody,
         pspOrderId: paymentEntity?.order_id,
         pspPaymentId: paymentEntity?.id,
+        paidAmountMinor: paymentEntity?.amount,
+        paidCurrency: paymentEntity?.currency,
       });
       res.json({ ok: true, ...result });
     } catch (error) {
-      res.status(500).json({ error: message(error) });
+      console.error(`Razorpay webhook failed: ${message(error)}`);
+      res.status(500).json({ error: 'Webhook processing failed.' });
     }
   });
 
@@ -561,7 +691,14 @@ export function createApp(options: ServerOptions): express.Express {
       const event = req.body as {
         id?: string;
         type?: string;
-        data?: { object?: { id?: string; payment_intent?: string } };
+        data?: {
+          object?: {
+            id?: string;
+            payment_intent?: string;
+            amount_total?: number;
+            currency?: string;
+          };
+        };
       };
       const obj = event.data?.object;
       const eventId = event.id ?? `str_${randomUUID()}`;
@@ -572,10 +709,13 @@ export function createApp(options: ServerOptions): express.Express {
         payloadJson: rawBody,
         pspOrderId: obj?.id,
         pspPaymentId: obj?.payment_intent ?? obj?.id,
+        paidAmountMinor: obj?.amount_total,
+        paidCurrency: obj?.currency,
       });
       res.json({ ok: true, ...result });
     } catch (error) {
-      res.status(500).json({ error: message(error) });
+      console.error(`Stripe webhook failed: ${message(error)}`);
+      res.status(500).json({ error: 'Webhook processing failed.' });
     }
   });
 
@@ -682,7 +822,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/reports/consolidated', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/reports/consolidated', requireModule('analytics'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const startDate = str(req.query['startDate']) ?? '2026-04-01';
       const endDate = str(req.query['endDate']) ?? '2027-03-31';
@@ -836,6 +976,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(400).json({ error: 'Group name is required.' });
         return;
       }
+      assertOwned(db, 'groups', b.parentId, req.companyId!, 'Parent group');
       const id = `g-${randomUUID().slice(0, 8)}`;
       db.prepare(
         `INSERT INTO groups (id, company_id, name, parent_id, primary_group, is_revenue, statement_section)
@@ -921,6 +1062,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(400).json({ error: 'Ledger name and groupId are required.' });
         return;
       }
+      assertOwned(db, 'groups', b.groupId, req.companyId!, 'Group');
       const openAmt = b.openingAmount && b.openingAmount.trim() !== '' ? fromDecimal(b.openingAmount) : 0;
       const openSide = openAmt > 0 ? (b.openingSide ?? 'Dr') : null;
       const creditLimit = b.creditLimit && b.creditLimit.trim() !== '' ? fromDecimal(b.creditLimit) : 0;
@@ -965,7 +1107,7 @@ export function createApp(options: ServerOptions): express.Express {
     res.json(rows);
   });
 
-  app.get('/api/warehouses', (req: RequestWithContext, res: Response) => {
+  app.get('/api/warehouses', requireModule('inventory'), (req: RequestWithContext, res: Response) => {
     const rows = db
       .prepare(
         `SELECT id, name, is_primary FROM warehouses
@@ -975,7 +1117,7 @@ export function createApp(options: ServerOptions): express.Express {
     res.json(rows.map((r) => ({ id: r.id, name: r.name, isPrimary: r.is_primary === 1 })));
   });
 
-  app.post('/api/warehouses', requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/warehouses', requireModule('inventory'), requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
     try {
       const b = req.body as { name: string };
       if (!b.name?.trim()) {
@@ -992,7 +1134,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/stock-items', (req: RequestWithContext, res: Response) => {
+  app.get('/api/stock-items', requireModule('inventory'), (req: RequestWithContext, res: Response) => {
     const rows = db
       .prepare(
         `SELECT id, name, base_unit, hsn_sac_code, gst_rate_e4, valuation_method, reorder_level_e4
@@ -1020,7 +1162,7 @@ export function createApp(options: ServerOptions): express.Express {
     );
   });
 
-  app.post('/api/stock-items', requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/stock-items', requireModule('inventory'), requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
     try {
       const b = req.body as {
         name: string;
@@ -1198,6 +1340,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(400).json({ error: 'name, periodFrom, periodTo, ledgerId, and amount are required.' });
         return;
       }
+      assertOwned(db, 'ledgers', b.ledgerId, req.companyId!, 'Ledger');
       const id = `bud-${randomUUID().slice(0, 8)}`;
       db.prepare(
         `INSERT INTO budgets (id, company_id, name, period_from, period_to, ledger_id, amount_e4)
@@ -1343,6 +1486,21 @@ export function createApp(options: ServerOptions): express.Express {
       }
       const body = req.body as CreateVoucherBody;
 
+      // Every referenced master must belong to this company.
+      assertOwned(db, 'voucher_types', body.voucherTypeId, companyId, 'Voucher type');
+      assertOwned(db, 'series_counters', body.seriesId, companyId, 'Numbering series');
+      assertOwned(db, 'ledgers', body.partyLedgerId, companyId, 'Party ledger');
+      for (const e of body.entries) {
+        assertOwned(db, 'ledgers', e.ledgerId, companyId, 'Ledger');
+      }
+      for (const m of body.entryMeta ?? []) {
+        assertOwned(db, 'cost_centres', m?.costCentreId, companyId, 'Cost centre');
+      }
+      for (const i of body.inventoryEntries ?? []) {
+        assertOwned(db, 'stock_items', i.itemId, companyId, 'Stock item');
+        assertOwned(db, 'warehouses', i.warehouseId, companyId, 'Warehouse');
+      }
+
       const entries: LedgerEntry[] = body.entries.map((e) => ({
         ledgerId: e.ledgerId,
         amount:
@@ -1457,7 +1615,7 @@ export function createApp(options: ServerOptions): express.Express {
     try {
       const body = (req.body ?? {}) as { actor?: string };
       const actor = req.authUser?.email ?? body.actor ?? 'web';
-      const cancelled = cancelVoucher(db, req.params['id'] as string, actor);
+      const cancelled = cancelVoucher(db, req.params['id'] as string, actor, undefined, req.companyId!);
       res.json({
         ok: true,
         id: cancelled.id,
@@ -1466,7 +1624,8 @@ export function createApp(options: ServerOptions): express.Express {
         alterId: cancelled.alterId,
       });
     } catch (error) {
-      res.status(400).json({ ok: false, error: message(error) });
+      const notFound = /not found/i.test(message(error));
+      res.status(notFound ? 404 : 400).json({ ok: false, error: message(error) });
     }
   });
 
@@ -1495,7 +1654,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/audit-log/anchors', requirePerm('audit:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/audit-log/anchors', requireModule('analytics'), requirePerm('audit:read'), (req: RequestWithContext, res: Response) => {
     try {
       res.json(verifyAuditWithAnchors(db, req.companyId!));
     } catch (error) {
@@ -1513,7 +1672,7 @@ export function createApp(options: ServerOptions): express.Express {
   });
 
   // ── Payroll (Employees + Monthly Run) ────────────────────────────────
-  app.get('/api/employees', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/employees', requireModule('payroll'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     const rows = db
       .prepare(
         `SELECT id, code, name, department, designation, date_of_joining,
@@ -1605,7 +1764,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/payroll/runs', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/payroll/runs', requireModule('payroll'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     const runs = db
       .prepare(
         `SELECT id, period_month, run_date, total_gross_e4, total_deductions_e4,
@@ -1672,7 +1831,7 @@ export function createApp(options: ServerOptions): express.Express {
     );
   });
 
-  app.post('/api/payroll/run', requirePerm('payroll:run'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/payroll/run', requireModule('payroll'), requirePerm('payroll:run'), (req: RequestWithContext, res: Response) => {
     try {
       const companyId = req.companyId!;
       const b = (req.body ?? {}) as {
@@ -1824,7 +1983,7 @@ export function createApp(options: ServerOptions): express.Express {
   });
 
   // ── BoM Manufacturing & Price Lists ──────────────────────────────────
-  app.get('/api/boms', (req: RequestWithContext, res: Response) => {
+  app.get('/api/boms', requireModule('inventory'), (req: RequestWithContext, res: Response) => {
     const companyId = req.companyId!;
     const headers = db
       .prepare(
@@ -1871,7 +2030,7 @@ export function createApp(options: ServerOptions): express.Express {
     );
   });
 
-  app.post('/api/boms', requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/boms', requireModule('inventory'), requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
     try {
       const companyId = req.companyId!;
       const b = req.body as {
@@ -1883,6 +2042,10 @@ export function createApp(options: ServerOptions): express.Express {
       if (!b.name?.trim() || !b.finishedItemId || !b.components?.length) {
         res.status(400).json({ error: 'name, finishedItemId, and components are required.' });
         return;
+      }
+      assertOwned(db, 'stock_items', b.finishedItemId, companyId, 'Finished item');
+      for (const c of b.components) {
+        assertOwned(db, 'stock_items', c.rawItemId, companyId, 'Component item');
       }
       const bomId = `bom-${randomUUID().slice(0, 8)}`;
       db.transaction(() => {
@@ -1904,7 +2067,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.post('/api/manufacturing/execute', requirePerm('voucher:create'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/manufacturing/execute', requireModule('inventory'), requirePerm('voucher:create'), (req: RequestWithContext, res: Response) => {
     try {
       const companyId = req.companyId!;
       const b = req.body as {
@@ -1928,6 +2091,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(404).json({ error: 'BoM not found.' });
         return;
       }
+      assertOwned(db, 'warehouses', b.warehouseId, companyId, 'Warehouse');
 
       const components = db
         .prepare('SELECT raw_item_id, qty_required_e4 FROM bom_components WHERE bom_id = ?')
@@ -2036,7 +2200,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/price-lists', (req: RequestWithContext, res: Response) => {
+  app.get('/api/price-lists', requireModule('sales'), (req: RequestWithContext, res: Response) => {
     const rows = db
       .prepare(
         `SELECT p.id, p.tier_name, p.item_id, s.name AS item_name, p.min_qty_e4, p.rate_e4, p.effective_from
@@ -2065,7 +2229,7 @@ export function createApp(options: ServerOptions): express.Express {
     );
   });
 
-  app.post('/api/price-lists', requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/price-lists', requireModule('sales'), requirePerm('master:write'), (req: RequestWithContext, res: Response) => {
     try {
       const b = req.body as {
         tierName: string;
@@ -2078,6 +2242,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(400).json({ error: 'tierName, itemId, rate, and effectiveFrom are required.' });
         return;
       }
+      assertOwned(db, 'stock_items', b.itemId, req.companyId!, 'Stock item');
       const id = `pl-${randomUUID().slice(0, 8)}`;
       db.prepare(
         `INSERT INTO price_lists (id, company_id, tier_name, item_id, min_qty_e4, rate_e4, effective_from)
@@ -2098,7 +2263,7 @@ export function createApp(options: ServerOptions): express.Express {
   });
 
   // ── Automation: Auto-BRS CSV, GSTR-2B, TDS, Gemini AI Invoice OCR ────
-  app.post('/api/banking/auto-reconcile', requirePerm('banking:reconcile'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/banking/auto-reconcile', requireModule('invoicing'), requirePerm('banking:reconcile'), (req: RequestWithContext, res: Response) => {
     try {
       const companyId = req.companyId!;
       const b = req.body as { ledgerId: string; asOfDate?: string; csvText: string; apply?: boolean };
@@ -2463,7 +2628,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/reports/stock', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/reports/stock', requireModule('inventory'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const asOfDate = str(req.query['asOfDate']) ?? '2027-03-31';
       const summary = generateStockSummary(db, {
@@ -2493,7 +2658,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/reports/stock-ageing', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/reports/stock-ageing', requireModule('inventory'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const asOfDate = str(req.query['asOfDate']) ?? '2026-06-30';
       const report = generateStockAgeingAndReorder(db, {
@@ -2699,9 +2864,17 @@ export function createApp(options: ServerOptions): express.Express {
   });
 
   // ── Bills, Aging & Interest ──────────────────────────────────────────
-  app.get('/api/bills/aging/:ledgerId', requirePerm('report:read'), (req: Request, res: Response) => {
+  app.get('/api/bills/aging/:ledgerId', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const asOfDate = str(req.query['asOfDate']) ?? '2026-06-30';
+      const ledgerId = req.params['ledgerId'] as string;
+      const ledger = db
+        .prepare('SELECT id FROM ledgers WHERE id = ? AND company_id = ?')
+        .get(ledgerId, req.companyId!) as { id: string } | undefined;
+      if (!ledger) {
+        res.status(404).json({ error: 'Ledger not found.' });
+        return;
+      }
       const rows = db
         .prepare(
           `SELECT b.id, b.ledger_id, b.bill_name, b.bill_date, b.due_date,
@@ -2709,9 +2882,9 @@ export function createApp(options: ServerOptions): express.Express {
            FROM bill_allocations b
            JOIN voucher_ledger_entries e ON e.id = b.entry_id
            JOIN vouchers v ON v.id = e.voucher_id
-           WHERE b.ledger_id = ? AND v.is_cancelled = 0`,
+           WHERE b.ledger_id = ? AND v.company_id = ? AND v.is_cancelled = 0`,
         )
-        .all(req.params['ledgerId'] as string) as {
+        .all(ledgerId, req.companyId!) as {
         id: string;
         ledger_id: string;
         bill_name: string;
@@ -2826,7 +2999,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.post('/api/banking/reconcile', requirePerm('banking:reconcile'), (req: Request, res: Response) => {
+  app.post('/api/banking/reconcile', requirePerm('banking:reconcile'), (req: RequestWithContext, res: Response) => {
     try {
       const body = req.body as { entryId?: string; bankDate?: string | null };
       if (!body.entryId) {
@@ -2836,10 +3009,12 @@ export function createApp(options: ServerOptions): express.Express {
       reconcileBankEntry(db, {
         entryId: body.entryId,
         bankDate: body.bankDate && body.bankDate.trim() !== '' ? body.bankDate.trim() : null,
+        companyId: req.companyId!,
       });
       res.json({ ok: true });
     } catch (error) {
-      res.status(400).json({ error: message(error) });
+      const notFound = /not found/i.test(message(error));
+      res.status(notFound ? 404 : 400).json({ error: message(error) });
     }
   });
 
@@ -2900,7 +3075,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.get('/api/reports/ratios', requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
+  app.get('/api/reports/ratios', requireModule('analytics'), requirePerm('report:read'), (req: RequestWithContext, res: Response) => {
     try {
       const startDate = str(req.query['startDate']) ?? '2026-04-01';
       const endDate = str(req.query['endDate']) ?? '2027-03-31';
@@ -3006,11 +3181,9 @@ function message(error: unknown): string {
 const PORT = Number(process.env['PORT'] ?? 3001);
 
 export function startServer(port = PORT): void {
+  assertProductionSecrets();
   const db = openDatabase();
-  const rowCount = (db.prepare('SELECT COUNT(*) AS c FROM companies').get() as { c: number }).c;
-  if (rowCount === 0) {
-    seedDemoCompany(db);
-  }
+  maybeSeedDemoOnStartup(db);
   const clientDist = resolve(process.cwd(), 'dist', 'client');
   const staticDir = existsSync(clientDist) ? clientDist : undefined;
   const app = createApp({ db, staticDir });

@@ -3,14 +3,17 @@ import { createRoot } from 'react-dom/client';
 
 import { App } from './App.js';
 import { LandingPage, type LaunchAppOptions } from './LandingPage.js';
+import { PolicyPage, policySlugFromPath } from './PolicyPage.js';
 import { type ModuleId, loadEnabledModules, saveEnabledModules } from './modules.js';
 import './styles.css';
 
-type Route = 'landing' | 'app';
+type Route = 'landing' | 'app' | 'policy';
 
 function readRouteFromLocation(): Route {
   if (typeof window === 'undefined') return 'landing';
-  return window.location.pathname.startsWith('/app') ? 'app' : 'landing';
+  if (window.location.pathname.startsWith('/app')) return 'app';
+  if (policySlugFromPath(window.location.pathname)) return 'policy';
+  return 'landing';
 }
 
 function RootRouter(): JSX.Element {
@@ -59,6 +62,11 @@ function RootRouter(): JSX.Element {
         onBackToSite={backToSite}
       />
     );
+  }
+
+  const policySlug = policySlugFromPath(window.location.pathname);
+  if (route === 'policy' && policySlug) {
+    return <PolicyPage slug={policySlug} onHome={backToSite} />;
   }
 
   return (

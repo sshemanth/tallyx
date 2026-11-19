@@ -691,6 +691,29 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 10,
+    name: 'remove_demo_admin_from_customer_companies',
+    up: `
+      -- The shared demo Owner account must never hold a membership in a real
+      -- tenant. Only the demo company may keep it.
+      DELETE FROM company_memberships
+      WHERE user_id = 'u-admin' AND company_id <> 'demo-co';
+    `,
+  },
+  {
+    version: 11,
+    name: 'billing_invoice_sequence',
+    up: `
+      -- Gap-free, concurrency-safe GST invoice numbering for Tallyx's own
+      -- sales invoices. Counting existing rows can hand two simultaneous
+      -- payments the same number.
+      CREATE TABLE IF NOT EXISTS billing_invoice_sequence (
+        financial_year TEXT PRIMARY KEY,
+        last_number    INTEGER NOT NULL DEFAULT 0
+      );
+    `,
+  },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────

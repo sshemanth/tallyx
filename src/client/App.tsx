@@ -21,6 +21,7 @@ import {
   type Warehouse,
   api,
   getActiveCompanyId,
+  onAuthRequired,
   setApiContext,
 } from './api.js';
 import {
@@ -36,6 +37,7 @@ import {
   attachDispatcher,
 } from '../ui/dispatcher.js';
 import { VoucherScreen } from '../ui/components/VoucherScreen.js';
+import { FirstRunGuide, type GuideStep, useGuideDismissed } from './FirstRunGuide.js';
 import {
   BalanceSheetScreen,
   ProfitAndLossScreen,
@@ -294,21 +296,44 @@ export function App(props: AppProps = {}): JSX.Element {
         setSeeded(health.seeded);
         setCurrentUser(me.user);
         setHideDemoLogin(Boolean(health.hideDemoLogin));
-        if (health.seeded) {
-          try {
-            await loadMasters();
-          } catch (err) {
-            if (health.requireAuth && !me.authenticated) {
-              setShowAuth(true);
-            }
-            throw err;
-          }
+
+        if (!me.authenticated) {
+          // Every API route needs a session now: show the sign-in screen
+          // instead of an error banner.
+          setShowAuth(true);
+          return;
         }
+
+        if (me.companyId) {
+          setApiContext({ companyId: me.companyId });
+          setActiveCompanyId(me.companyId);
+        }
+        await loadMasters();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
     })();
   }, [loadMasters]);
+
+  // A 401 that survives a silent refresh means the session is gone.
+  useEffect(() => onAuthRequired(() => setShowAuth(true)), []);
+
+  const handleSignOut = useCallback(() => {
+    setCurrentUser(null);
+    setCompany(null);
+    setCompanies([]);
+    setSubscription(null);
+    setLedgers([]);
+    setVoucherTypes([]);
+    setStockItems([]);
+    setWarehouses([]);
+    setCostCentres([]);
+    setTaxRateRows([]);
+    setPeriods([]);
+    setApiContext({ companyId: '', token: null });
+    setActiveCompanyId('');
+    setShowAuth(true);
+  }, []);
 
   const handleSeed = useCallback(async () => {
     try {
@@ -698,16 +723,51 @@ export function App(props: AppProps = {}): JSX.Element {
   }
 
   if (!seeded) {
+    // Local development only: production never seeds a demo company.
+    if (!hideDemoLogin) {
+      return (
+        <div className="main">
+          <div className="empty">
+            <h2>No company yet</h2>
+            <p>Create the demo company with a chart of accounts, GST masters, and sample vouchers.</p>
+            <button type="button" onClick={() => void handleSeed()}>
+              Create demo company
+            </button>
+          </div>
+          {error ? <div className="error-banner">{error}</div> : null}
+        </div>
+      );
+    }
+  }
+
+  if (!currentUser) {
     return (
       <div className="main">
         <div className="empty">
-          <h2>No company yet</h2>
-          <p>Create the demo company with a chart of accounts, GST masters, and sample vouchers.</p>
-          <button type="button" onClick={() => void handleSeed()}>
-            Create demo company
+          <h2>Sign in to your workspace</h2>
+          <p>Your books are private. Sign in to open them.</p>
+          <button type="button" onClick={() => setShowAuth(true)}>
+            Sign in / Create account
           </button>
         </div>
         {error ? <div className="error-banner">{error}</div> : null}
+        {showAuth ? (
+          <AuthModal
+            currentUser={currentUser}
+            activeCompanyId={activeCompanyId}
+            initialTab={props.initialAuthTab}
+            hideDemoLogin={hideDemoLogin}
+            enabledModules={activeModuleList}
+            onAuthenticated={(user, _token, cid) => {
+              setCurrentUser(user);
+              setActiveCompanyId(cid);
+              setShowAuth(false);
+              void loadMasters();
+            }}
+            onSignOut={handleSignOut}
+            onClose={() => setShowAuth(false)}
+          />
+        ) : null}
       </div>
     );
   }
@@ -733,6 +793,7 @@ export function App(props: AppProps = {}): JSX.Element {
               title={props.onBackToSite ? 'Back to Tallyx Website' : 'Gateway Overview'}
             >
               <img src="/tallyx-logo.png" alt="Tallyx" className="brand-logo" />
+              <span className="beta-pill">Beta</span>
             </button>
             <small>{company?.name ?? 'Accounting Workspace'}</small>
           </div>
@@ -1007,7 +1068,7 @@ export function App(props: AppProps = {}): JSX.Element {
               setActiveCompanyId(cid);
               void loadMasters();
             }}
-            onSignOut={() => setCurrentUser(null)}
+            onSignOut={handleSignOut}
             onClose={() => setShowAuth(false)}
           />
         ) : null}
@@ -1249,6 +1310,7 @@ function HomeScreen(props: {
 }): JSX.Element {
   const [ratios, setRatios] = useState<RatioAnalysisReport | null>(null);
   const hasMod = (mods: readonly ModuleId[]) => mods.some((m) => props.activeModules.has(m));
+  const guide = useGuideDismissed();
 
   useEffect(() => {
     let cancelled = false;
@@ -1265,6 +1327,51 @@ function HomeScreen(props: {
     };
   }, [props.company?.id]);
 
+  const guideSteps: GuideStep[] = [
+    {
+      id: 'masters',
+      title: 'Set up your ledgers and tax rates',
+      what: 'Open Masters & Config to check the chart of accounts, GST tax rates, and the fiscal period lock.',
+      why: 'Every voucher posts against these. Five minutes here saves hours of corrections later.',
+      action: 'Open Masters',
+      modules: ['accounting'],
+      run: () => props.onNavigate({ kind: 'masters' }),
+    },
+    {
+      id: 'first-voucher',
+      title: 'Enter your first real transaction',
+      what: hasMod(['invoicing', 'sales'])
+        ? 'Record a customer invoice (F8) or a supplier bill (F9). Tallyx splits CGST, SGST and IGST for you.'
+        : 'Post a receipt (F6) or a journal entry (F7). Enter the amount and pick the two ledgers it moves between.',
+      why: 'One real voucher makes the reports meaningful. The trial balance stays balanced or the entry is refused.',
+      action: hasMod(['invoicing', 'sales']) ? 'Create invoice' : 'Post voucher',
+      modules: ['accounting'],
+      run: () =>
+        props.onNavigate({
+          kind: 'voucher',
+          voucherType: hasMod(['invoicing', 'sales']) ? 'Sales' : 'Receipt',
+        }),
+    },
+    {
+      id: 'reports',
+      title: 'Read your position',
+      what: 'Open the Trial Balance (F1), then Profit & Loss (F2) and the Balance Sheet (F3).',
+      why: 'These three answer “are we making money” and “what do we own and owe” without any spreadsheet.',
+      action: 'Open Trial Balance',
+      modules: ['accounting'],
+      run: () => props.onNavigate({ kind: 'trial-balance' }),
+    },
+    {
+      id: 'gst',
+      title: 'File GST when the month closes',
+      what: 'GSTR-1 and GSTR-3B are generated from the vouchers you already posted, ready to export as JSON.',
+      why: 'No re-typing into a separate utility, and no gap between your books and your return.',
+      action: 'Open GSTR-1',
+      modules: ['accounting'],
+      run: () => props.onNavigate({ kind: 'gstr1' }),
+    },
+  ].filter((step) => hasMod(step.modules));
+
   return (
     <div>
       <header className="screen-header">
@@ -1276,6 +1383,16 @@ function HomeScreen(props: {
         </h1>
         <span className="hint">F4–F9 vouchers · F1–F7/F10 reports · Alt+G Go To · Alt+C Calc</span>
       </header>
+
+      {guide.dismissed ? (
+        <div className="guide-restore">
+          <button type="button" className="btn-sm" onClick={guide.restore}>
+            Show getting-started guide
+          </button>
+        </div>
+      ) : (
+        <FirstRunGuide steps={guideSteps} onDismiss={guide.dismiss} />
+      )}
 
       {ratios ? (
         <div className="kpi-grid">

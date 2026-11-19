@@ -1051,11 +1051,15 @@ export function cancelVoucher(
   voucherId: string,
   actorId: string,
   now: string = new Date().toISOString(),
+  companyId?: string,
 ): PersistedVoucher {
   return immediateTransaction(db, () => {
     const row = db
-      .prepare('SELECT id, company_id, period_id, is_cancelled, alter_id, voucher_number_fmt FROM vouchers WHERE id = ?')
-      .get(voucherId) as
+      .prepare(
+        `SELECT id, company_id, period_id, is_cancelled, alter_id, voucher_number_fmt
+         FROM vouchers WHERE id = ? AND (? IS NULL OR company_id = ?)`,
+      )
+      .get(voucherId, companyId ?? null, companyId ?? null) as
       | {
           id: string;
           company_id: string;

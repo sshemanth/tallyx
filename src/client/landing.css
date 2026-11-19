@@ -1020,3 +1020,20 @@
     padding: 56px 0;
   }
 }
+
+/* ── Beta badge ─────────────────────────────────────────────────────── */
+.tx-beta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  margin-left: 8px;
+  border-radius: 999px;
+  background: #E6F2FD;
+  color: #0077E6;
+  border: 1px solid #BBDDFA;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}

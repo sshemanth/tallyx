@@ -15,6 +15,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 
 import { verifyAuditChain } from './voucherRepository.js';
+import { resolveSecret } from './runtimeConfig.js';
 
 export interface AuditAnchorRecord {
   readonly id: string;
@@ -37,7 +38,7 @@ export interface AnchorVerificationResult {
 }
 
 function signingSecret(): string {
-  return process.env['APP_AUTH_SECRET']?.trim() || 'cleanroom-audit-anchor-secret-2026';
+  return resolveSecret('APP_AUTH_SECRET', 'cleanroom-audit-anchor-secret-2026');
 }
 
 function signAnchor(

@@ -55,6 +55,24 @@ export interface SeedResult {
   readonly created: boolean;
 }
 
+/**
+ * Seed the demo company on boot, except in production.
+ *
+ * The demo seed creates well-known accounts with published passwords. That is
+ * useful locally and dangerous on a public deployment, so production starts
+ * with an empty database and real sign-ups only.
+ */
+export function maybeSeedDemoOnStartup(
+  db: Database.Database,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (env['NODE_ENV'] === 'production') return false;
+  const rowCount = (db.prepare('SELECT COUNT(*) AS c FROM companies').get() as { c: number }).c;
+  if (rowCount > 0) return false;
+  seedDemoCompany(db);
+  return true;
+}
+
 interface VoucherTypeSeed {
   readonly id: string;
   readonly seriesId: string;

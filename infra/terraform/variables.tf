@@ -41,14 +41,14 @@ variable "enable_ha" {
 
 variable "min_instances" {
   type        = number
-  description = "Cloud Run minimum instances (0 scales to zero when idle)"
-  default     = 0
+  description = "Cloud Run minimum instances. Keep at 1 while SQLite + Litestream is the datastore: an instance that scales to zero cannot replicate."
+  default     = 1
 }
 
 variable "max_instances" {
   type        = number
-  description = "Cloud Run maximum autoscaling instances"
-  default     = 10
+  description = "Cloud Run maximum autoscaling instances. MUST stay 1 while SQLite + Litestream is the datastore: two instances writing one replica corrupt it."
+  default     = 1
 }
 
 variable "lock_worm_bucket" {
