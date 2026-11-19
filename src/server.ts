@@ -8,7 +8,7 @@
  * Money crosses the wire as decimal strings at 4dp, never as JS numbers.
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -323,6 +323,26 @@ export function createApp(options: ServerOptions): express.Express {
     next();
   });
 
+  // ── Edge shared secret ───────────────────────────────────────────────
+  // When EDGE_SHARED_SECRET is set, every request must arrive through the
+  // Cloudflare Worker carrying this header. A direct hit on *.run.app is
+  // rejected, so Cloudflare cannot be bypassed. Unset by default.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const expected = process.env['EDGE_SHARED_SECRET']?.trim();
+    if (!expected) {
+      next();
+      return;
+    }
+    const provided = req.header('x-edge-secret')?.trim() ?? '';
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+    next();
+  });
+
   // ── Global authentication guard ──────────────────────────────────────
   // Everything under /api is private except the handful of endpoints needed
   // to obtain a session, report health, and receive PSP webhooks.
@@ -333,6 +353,7 @@ export function createApp(options: ServerOptions): express.Express {
     { method: 'POST', path: '/api/auth/refresh' },
     { method: 'POST', path: '/api/auth/logout' },
     { method: 'GET', path: '/api/auth/me' },
+    { method: 'POST', path: '/api/admin/purge-test-accounts' },
     { method: 'POST', path: '/api/auth/verify-email' },
     { method: 'POST', path: '/api/billing/webhooks/razorpay' },
     { method: 'POST', path: '/api/billing/webhooks/stripe' },
@@ -526,6 +547,107 @@ export function createApp(options: ServerOptions): express.Express {
     } catch (error) {
       res.status(400).json({ error: message(error) });
     }
+  });
+
+  // ── Admin: purge test accounts ───────────────────────────────────────
+  // Deletes accounts created during setup testing. Requires ADMIN_PURGE_TOKEN,
+  // which is unset by default so this route is dead unless deliberately armed.
+  // Refuses to delete anything that has posted a voucher, so a real customer's
+  // books can never be removed by a mistyped email.
+  app.post('/api/admin/purge-test-accounts', (req: RequestWithContext, res: Response) => {
+    const expected = process.env['ADMIN_PURGE_TOKEN']?.trim();
+    if (!expected) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+    const provided = req.header('x-admin-token')?.trim();
+    const a = Buffer.from(provided ?? '');
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { emails?: string[]; dryRun?: boolean };
+    const emails = (body.emails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean);
+    if (emails.length === 0) {
+      res.status(400).json({ error: 'emails[] is required.' });
+      return;
+    }
+
+    const report: Array<Record<string, unknown>> = [];
+    for (const email of emails) {
+      const user = db
+        .prepare('SELECT id, email FROM users WHERE LOWER(email) = ?')
+        .get(email) as { id: string; email: string } | undefined;
+      if (!user) {
+        report.push({ email, action: 'not_found' });
+        continue;
+      }
+
+      const companies = db
+        .prepare('SELECT company_id AS id FROM company_memberships WHERE user_id = ?')
+        .all(user.id) as Array<{ id: string }>;
+
+      // Refuse if ANY company this user can reach holds real bookkeeping, even
+      // one they do not solely own. Deleting a member must never take a
+      // company's vouchers with it.
+      const withVouchers = companies.filter((c) => {
+        const v = db
+          .prepare('SELECT COUNT(*) AS c FROM vouchers WHERE company_id = ?')
+          .get(c.id) as { c: number };
+        return v.c > 0;
+      });
+
+      if (withVouchers.length > 0) {
+        report.push({
+          email,
+          action: 'refused',
+          reason: 'a company this account belongs to has posted vouchers',
+          companies: withVouchers.map((c) => c.id),
+        });
+        continue;
+      }
+
+      // Only companies this user is the last member of are deleted.
+      const owned = companies.filter((c) => {
+        const others = db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM company_memberships
+             WHERE company_id = ? AND user_id <> ?`,
+          )
+          .get(c.id, user.id) as { c: number };
+        return others.c === 0;
+      });
+
+      if (body.dryRun) {
+        report.push({
+          email,
+          action: 'would_delete',
+          userId: user.id,
+          companies: owned.map((c) => c.id),
+        });
+        continue;
+      }
+
+      db.transaction(() => {
+        for (const c of owned) {
+          // vouchers.company_id has no ON DELETE CASCADE, so clear it first.
+          db.prepare('DELETE FROM vouchers WHERE company_id = ?').run(c.id);
+          db.prepare('DELETE FROM companies WHERE id = ?').run(c.id);
+        }
+        db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+      })();
+
+      report.push({
+        email,
+        action: 'deleted',
+        userId: user.id,
+        companies: owned.map((c) => c.id),
+      });
+    }
+
+    res.json({ ok: true, dryRun: Boolean(body.dryRun), report });
   });
 
   // Confirm an email address. Public: the token is the credential.
