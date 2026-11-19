@@ -3,7 +3,8 @@
 Resend needs four DNS records before it will send mail from this domain. Until
 they exist, every send returns **403 "domain is not verified"**.
 
-Current status: `not_started`. Nothing is deployed that depends on mail yet.
+Current status: `not_started`. The code is on `main` but **not deployed**, because
+deploying it now would create accounts that can never confirm their email.
 
 ## Before you start: the SPF conflict
 
