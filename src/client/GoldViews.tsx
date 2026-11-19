@@ -1996,7 +1996,13 @@ export function BillingView(props: {
           <div className="kpi-card">
             <div className="kpi-label">Checkout Gateway</div>
             <div className="kpi-val">{sub.pspProvider.toUpperCase()}</div>
-            <div className="kpi-sub">Idempotent + HMAC signed</div>
+            <div className="kpi-sub">
+              {sub.razorpayKeyId?.startsWith('rzp_live')
+                ? 'Live keys — real payments'
+                : sub.pspProvider === 'razorpay'
+                  ? 'Test keys — no real charge'
+                  : 'Idempotent + HMAC signed'}
+            </div>
           </div>
         </div>
       ) : subQuery.error ? (
@@ -2006,6 +2012,12 @@ export function BillingView(props: {
       )}
 
       <h3 className="subhead">Configure Plan &amp; Upgrade</h3>
+      {sub?.razorpayKeyId?.startsWith('rzp_live') ? (
+        <div className="error-banner" role="status">
+          <strong>Live payments are on.</strong> Proceeding to checkout will charge a real card or
+          UPI account for the amount shown. Nothing is charged until you confirm inside Razorpay.
+        </div>
+      ) : null}
       <form className="invoice-card" onSubmit={(e) => void startCheckout(e)}>
         <div className="master-form" style={{ marginBottom: '12px' }}>
           <label className="field">
