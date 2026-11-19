@@ -2,7 +2,8 @@
 node_modules/
 
 # Build output
-dist/
+dist/*
+!dist/client/
 
 # Local database (created on first run)
 .data/

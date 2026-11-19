@@ -4,7 +4,3 @@ compatibility_date = "2024-09-23"
 
 [assets]
 directory = "./dist/client"
-
-routes = [
-  { pattern = "tallyx.ciphersuite.software", custom_domain = true }
-]
