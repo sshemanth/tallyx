@@ -444,7 +444,12 @@ describe('P0-3 by-id operations are scoped to the active company', () => {
           headers: bearer(b.token),
           body: JSON.stringify(a.body),
         });
-        expect([400, 404], `${a.path} ${JSON.stringify(a.body).slice(0, 80)}`).toContain(res.status);
+        // 402 is also correct: a new account starts on Free, so a paid-module
+        // route refuses before the body is even inspected.
+        expect(
+          [400, 404, 402],
+          `${a.path} ${JSON.stringify(a.body).slice(0, 80)}`,
+        ).toContain(res.status);
       }
 
       const after = (db.prepare('SELECT COUNT(*) AS c FROM vouchers').get() as { c: number }).c;

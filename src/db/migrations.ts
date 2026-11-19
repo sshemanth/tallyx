@@ -714,6 +714,42 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 12,
+    name: 'email_verification_and_trial_ledger',
+    up: `
+      -- Email verification. A user must confirm the address before the
+      -- 14-day trial starts, so a throwaway inbox buys nothing.
+      ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+
+      CREATE TABLE email_verifications (
+        id          TEXT PRIMARY KEY,
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash  TEXT NOT NULL,
+        email       TEXT NOT NULL,
+        expires_at  TEXT NOT NULL,
+        consumed_at TEXT,
+        attempts    INTEGER NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX ux_email_verifications_hash ON email_verifications (token_hash);
+      CREATE INDEX ix_email_verifications_user ON email_verifications (user_id, created_at);
+
+      -- One trial per person, not per company. A company created by someone
+      -- who has already used a trial starts on Free.
+      CREATE TABLE trial_grants (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        company_id TEXT NOT NULL,
+        granted_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX ux_trial_grants_user ON trial_grants (user_id);
+
+      -- Existing accounts keep working: treat them as verified so this change
+      -- does not lock anyone out.
+      UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL;
+    `,
+  },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -878,15 +878,36 @@ export const api = {
     gstin?: string;
     modules?: string[];
   }) =>
-    post<{ ok: boolean; token: string; user: AuthUser; companyId: string }>(
-      '/auth/register',
-      body,
-    ),
+    post<{
+      ok: boolean;
+      token: string;
+      user: AuthUser;
+      companyId: string;
+      emailVerified: boolean;
+      trialStarted: boolean;
+      verification?: { expiresAt: string; devToken?: string };
+      warning?: string;
+    }>('/auth/register', body),
   refresh: () =>
     post<{ ok: boolean; token: string; user: AuthUser; companyId: string }>('/auth/refresh', {}),
   logout: () => post<{ ok: boolean }>('/auth/logout', {}),
   changePassword: (body: { currentPassword: string; newPassword: string }) =>
     post<{ ok: boolean }>('/auth/change-password', body),
+  verifyEmail: (token: string) =>
+    post<{
+      ok: boolean;
+      email: string;
+      companyId: string;
+      trialStarted: boolean;
+      message: string;
+    }>('/auth/verify-email', { token }),
+
+  resendVerification: () =>
+    post<{ ok: boolean; alreadyVerified: boolean; expiresAt?: string; message?: string }>(
+      '/auth/resend-verification',
+      {},
+    ),
+
   me: () =>
     get<{ authenticated: boolean; user: AuthUser | null; companyId: string | null }>('/auth/me'),
 

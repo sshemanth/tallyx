@@ -4,14 +4,16 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { LandingPage, type LaunchAppOptions } from './LandingPage.js';
 import { PolicyPage, policySlugFromPath } from './PolicyPage.js';
+import { VerifyEmailPage } from './VerifyEmailPage.js';
 import { type ModuleId, loadEnabledModules, saveEnabledModules } from './modules.js';
 import './styles.css';
 
-type Route = 'landing' | 'app' | 'policy';
+type Route = 'landing' | 'app' | 'policy' | 'verify';
 
 function readRouteFromLocation(): Route {
   if (typeof window === 'undefined') return 'landing';
   if (window.location.pathname.startsWith('/app')) return 'app';
+  if (window.location.pathname.startsWith('/verify-email')) return 'verify';
   if (policySlugFromPath(window.location.pathname)) return 'policy';
   return 'landing';
 }
@@ -62,6 +64,10 @@ function RootRouter(): JSX.Element {
         onBackToSite={backToSite}
       />
     );
+  }
+
+  if (route === 'verify') {
+    return <VerifyEmailPage onHome={backToSite} />;
   }
 
   const policySlug = policySlugFromPath(window.location.pathname);

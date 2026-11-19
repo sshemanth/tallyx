@@ -44,7 +44,7 @@ describe('Migration 7 & TallyPrime seed', () => {
   it('applies migration 7 with ERP tables and columns', () => {
     const db = openMemoryDb();
     expect(currentVersion(db)).toBe(MIGRATIONS.length);
-    expect(MIGRATIONS.length).toBe(11);
+    expect(MIGRATIONS.length).toBe(12);
 
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table'")

@@ -178,40 +178,28 @@ export function getOrCreateSubscription(db: Database, companyId: string): Subscr
     | undefined;
 
   if (!row) {
+    // A company with no subscription row starts on Free. Auto-creating a
+    // trialing row here would hand a fresh 14-day trial to every company a
+    // user creates, which is exactly the abuse this guards against.
     const now = new Date();
-    const trialEnd = new Date(now.getTime() + 14 * 86_400 * 1000).toISOString();
     const periodEnd = new Date(now.getTime() + 30 * 86_400 * 1000).toISOString();
-    const quote = computePlanQuote({
-      planCode: 'modular',
-      billingCycle: 'monthly',
-      modules: ALL_MODULE_IDS,
-    });
     const id = randomUUID();
     db.prepare(
       `INSERT INTO subscriptions
          (id, company_id, plan_code, status, billing_cycle, enabled_modules_json,
           monthly_amount_paise, currency, trial_ends_at, current_period_start, current_period_end,
           psp_provider, updated_at)
-       VALUES (?, ?, 'modular', 'trialing', 'monthly', ?, ?, 'INR', ?, ?, ?, 'sandbox', ?)`,
-    ).run(
-      id,
-      companyId,
-      JSON.stringify(quote.modules),
-      quote.monthlyListInr * 100,
-      trialEnd,
-      now.toISOString(),
-      periodEnd,
-      now.toISOString(),
-    );
+       VALUES (?, ?, 'free', 'active', 'monthly', '["accounting"]', 0, 'INR', NULL, ?, ?, 'sandbox', ?)`,
+    ).run(id, companyId, now.toISOString(), periodEnd, now.toISOString());
     row = {
       id,
       company_id: companyId,
-      plan_code: 'modular',
-      status: 'trialing',
+      plan_code: 'free',
+      status: 'active',
       billing_cycle: 'monthly',
-      enabled_modules_json: JSON.stringify(quote.modules),
-      monthly_amount_paise: quote.monthlyListInr * 100,
-      trial_ends_at: trialEnd,
+      enabled_modules_json: '["accounting"]',
+      monthly_amount_paise: 0,
+      trial_ends_at: null,
       current_period_start: now.toISOString(),
       current_period_end: periodEnd,
       psp_provider: 'sandbox',
