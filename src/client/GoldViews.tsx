@@ -139,7 +139,28 @@ export function AuthModal(props: {
       });
       setApiContext({ token: res.token, companyId: res.companyId });
       props.onAuthenticated(res.user, res.token, res.companyId);
-      setMsg(`Workspace ready for ${regCompany.trim()} (14-day free trial active).`);
+      setMsg(
+        res.warning ??
+          `Workspace created for ${regCompany.trim()}. Check ${regEmail.trim()} for a confirmation link — your 14-day trial starts once you confirm.`,
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResendVerification(): Promise<void> {
+    try {
+      setBusy(true);
+      setErr(null);
+      setMsg(null);
+      const res = await api.resendVerification();
+      setMsg(
+        res.alreadyVerified
+          ? 'This address is already confirmed.'
+          : `Confirmation link sent to ${props.currentUser?.email ?? 'your email'}. It expires in 24 hours.`,
+      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -224,6 +245,13 @@ export function AuthModal(props: {
                 · Role: <strong>{props.currentUser.role}</strong> · Tenant:{' '}
                 <code>{props.activeCompanyId}</code>
               </span>
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => void handleResendVerification()}
+              >
+                Resend confirmation
+              </button>
               <button
                 type="button"
                 className="btn-sm danger"

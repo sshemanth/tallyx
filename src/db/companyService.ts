@@ -527,11 +527,30 @@ export function createCompanyWithDefaults(
       insertMem.run(randomUUID(), id, uid, now);
     }
 
-    seedTrialSubscription(db, id, input.modules ?? ALL_MODULE_IDS);
+    // A new company does NOT get a trial here. The trial is granted once the
+    // owner confirms their email, and only once per person. Starting every
+    // company on a trial let one account mint unlimited trials.
+    seedFreeSubscription(db, id);
   });
 
   tx();
   return { id, periodId };
+}
+
+/**
+ * A brand-new company starts on the Free plan, not on a trial.
+ * The trial is a reward for confirming an email, granted once per person.
+ */
+export function seedFreeSubscription(db: Database, companyId: string): void {
+  const now = new Date();
+  const periodEnd = new Date(now.getTime() + 30 * 86_400 * 1000).toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO subscriptions
+       (id, company_id, plan_code, status, billing_cycle, enabled_modules_json,
+        monthly_amount_paise, currency, trial_ends_at, current_period_start, current_period_end,
+        psp_provider, updated_at)
+     VALUES (?, ?, 'free', 'active', 'monthly', '["accounting"]', 0, 'INR', NULL, ?, ?, 'sandbox', ?)`,
+  ).run(randomUUID(), companyId, now.toISOString(), periodEnd, now.toISOString());
 }
 
 export function seedTrialSubscription(
@@ -549,12 +568,26 @@ export function seedTrialSubscription(
   const trialEnd = new Date(now.getTime() + 14 * 86_400 * 1000).toISOString();
   const periodEnd = new Date(now.getTime() + 30 * 86_400 * 1000).toISOString();
 
+  // The company already has a Free subscription row (every company starts on
+  // Free), so INSERT OR IGNORE would silently do nothing and the trial would
+  // never begin. Upsert instead.
   db.prepare(
-    `INSERT OR IGNORE INTO subscriptions
+    `INSERT INTO subscriptions
        (id, company_id, plan_code, status, billing_cycle, enabled_modules_json,
         monthly_amount_paise, currency, trial_ends_at, current_period_start, current_period_end,
         psp_provider, updated_at)
-     VALUES (?, ?, 'modular', 'trialing', 'monthly', ?, ?, 'INR', ?, ?, ?, 'sandbox', ?)`,
+     VALUES (?, ?, 'modular', 'trialing', 'monthly', ?, ?, 'INR', ?, ?, ?, 'sandbox', ?)
+     ON CONFLICT(company_id) DO UPDATE SET
+       plan_code = 'modular',
+       status = 'trialing',
+       billing_cycle = 'monthly',
+       enabled_modules_json = excluded.enabled_modules_json,
+       monthly_amount_paise = excluded.monthly_amount_paise,
+       trial_ends_at = excluded.trial_ends_at,
+       current_period_start = excluded.current_period_start,
+       current_period_end = excluded.current_period_end,
+       psp_provider = 'sandbox',
+       updated_at = excluded.updated_at`,
   ).run(
     randomUUID(),
     companyId,

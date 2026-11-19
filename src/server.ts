@@ -46,6 +46,12 @@ import {
 } from './db/companyService.js';
 import { type BillingCycle, type PlanCode, type PlanModuleId, normalizePlanModules } from './domain/plans.js';
 import { resolveCloudSqlConfig } from './db/postgresSchema.js';
+import {
+  consumeVerification,
+  grantTrialIfEligible,
+  isEmailVerified,
+  issueVerification,
+} from './db/emailVerification.js';
 import { assertProductionSecrets, isProduction } from './db/runtimeConfig.js';
 import {
   type LedgerEntryMetaInput,
@@ -327,6 +333,7 @@ export function createApp(options: ServerOptions): express.Express {
     { method: 'POST', path: '/api/auth/refresh' },
     { method: 'POST', path: '/api/auth/logout' },
     { method: 'GET', path: '/api/auth/me' },
+    { method: 'POST', path: '/api/auth/verify-email' },
     { method: 'POST', path: '/api/billing/webhooks/razorpay' },
     { method: 'POST', path: '/api/billing/webhooks/stripe' },
   ];
@@ -458,7 +465,7 @@ export function createApp(options: ServerOptions): express.Express {
     res.json({ ok: true, ...auth, refreshToken: session.refreshToken, companyId });
   });
 
-  app.post('/api/auth/register', (req: RequestWithContext, res: Response) => {
+  app.post('/api/auth/register', async (req: RequestWithContext, res: Response) => {
     const ip = req.ip ?? 'unknown';
     if (!checkAuthRateLimit(`ip:${ip}`)) {
       res.status(429).json({ error: 'Too many requests. Please wait a minute.' });
@@ -490,7 +497,81 @@ export function createApp(options: ServerOptions): express.Express {
         ipAddress: ip,
       });
       setAuthCookies(res, created.token, created.refreshToken);
-      res.status(201).json({ ok: true, ...created });
+
+      // The account exists and starts on Free. The trial begins when the
+      // address is confirmed, so a throwaway inbox buys nothing.
+      let verification: { expiresAt: string; devToken?: string } | null = null;
+      let mailWarning: string | null = null;
+      try {
+        verification = await issueVerification(db, {
+          userId: created.user.id,
+          email: created.user.email,
+        });
+      } catch (mailError) {
+        // Never fail the signup because mail is down: the account is already
+        // created and the user can request another link.
+        console.error(`Verification email failed: ${message(mailError)}`);
+        mailWarning =
+          'Your account was created, but we could not send the confirmation email. Use “Resend confirmation” to try again.';
+      }
+
+      res.status(201).json({
+        ok: true,
+        ...created,
+        emailVerified: false,
+        trialStarted: false,
+        ...(verification ? { verification } : {}),
+        ...(mailWarning ? { warning: mailWarning } : {}),
+      });
+    } catch (error) {
+      res.status(400).json({ error: message(error) });
+    }
+  });
+
+  // Confirm an email address. Public: the token is the credential.
+  app.post('/api/auth/verify-email', (req: RequestWithContext, res: Response) => {
+    try {
+      const b = (req.body ?? {}) as { token?: string; companyId?: string };
+      if (!b.token) {
+        res.status(400).json({ error: 'token is required.' });
+        return;
+      }
+      const result = consumeVerification(db, { token: b.token, companyId: b.companyId });
+      res.json({
+        ok: true,
+        email: result.email,
+        companyId: result.companyId,
+        trialStarted: result.trialStarted,
+        message: result.trialStarted
+          ? 'Email confirmed. Your 14-day trial has started.'
+          : 'Email confirmed. Your workspace stays on the Free plan.',
+      });
+    } catch (error) {
+      res.status(400).json({ error: message(error) });
+    }
+  });
+
+  // Resend the confirmation link. Authenticated, rate limited, and silent about
+  // whether an address exists.
+  app.post('/api/auth/resend-verification', async (req: RequestWithContext, res: Response) => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!checkAuthRateLimit(`resend:${req.authUser.userId}`)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a minute.' });
+      return;
+    }
+    try {
+      if (isEmailVerified(db, req.authUser.userId)) {
+        res.json({ ok: true, alreadyVerified: true, message: 'This address is already confirmed.' });
+        return;
+      }
+      const issued = await issueVerification(db, {
+        userId: req.authUser.userId,
+        email: req.authUser.email,
+      });
+      res.json({ ok: true, alreadyVerified: false, expiresAt: issued.expiresAt });
     } catch (error) {
       res.status(400).json({ error: message(error) });
     }
@@ -823,7 +904,13 @@ export function createApp(options: ServerOptions): express.Express {
         financialYearFrom: b.financialYearFrom,
         ownerUserId: req.authUser?.userId,
       });
-      res.status(201).json({ ok: true, ...created });
+      // The new company starts on Free. A trial is granted only if this person
+      // has never had one: creating companies must not mint trials.
+      const trialStarted = grantTrialIfEligible(db, {
+        userId: req.authUser!.userId,
+        companyId: created.id,
+      });
+      res.status(201).json({ ok: true, ...created, trialStarted });
     } catch (error) {
       res.status(400).json({ error: message(error) });
     }
