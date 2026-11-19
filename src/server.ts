@@ -608,7 +608,7 @@ export function createApp(options: ServerOptions): express.Express {
     }
   });
 
-  app.post('/api/billing/verify', requirePerm('company:manage'), (req: RequestWithContext, res: Response) => {
+  app.post('/api/billing/verify', requirePerm('company:manage'), async (req: RequestWithContext, res: Response) => {
     try {
       const b = (req.body ?? {}) as {
         pspOrderId?: string;
@@ -619,7 +619,7 @@ export function createApp(options: ServerOptions): express.Express {
         res.status(400).json({ error: 'pspOrderId, pspPaymentId, and signature are required.' });
         return;
       }
-      const verified = verifyAndCapturePayment(db, req.companyId!, {
+      const verified = await verifyAndCapturePayment(db, req.companyId!, {
         pspOrderId: b.pspOrderId,
         pspPaymentId: b.pspPaymentId,
         signature: b.signature,
@@ -3170,6 +3170,23 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
+/**
+ * Load a local `.env` file when one exists.
+ *
+ * Node's built-in loader is used rather than a dependency. It never overrides
+ * variables already set in the real environment, so Cloud Run's own env vars
+ * always win over a stray file. A missing file is not an error.
+ */
+function loadDotEnv(): void {
+  const envPath = resolve(process.cwd(), '.env');
+  if (!existsSync(envPath)) return;
+  try {
+    process.loadEnvFile(envPath);
+  } catch (error) {
+    console.warn(`Could not read .env: ${message(error)}`);
+  }
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -3181,6 +3198,7 @@ function message(error: unknown): string {
 const PORT = Number(process.env['PORT'] ?? 3001);
 
 export function startServer(port = PORT): void {
+  loadDotEnv();
   assertProductionSecrets();
   const db = openDatabase();
   maybeSeedDemoOnStartup(db);

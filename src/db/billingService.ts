@@ -710,7 +710,7 @@ export function fulfillOrderByPspOrderId(
   })();
 }
 
-export function verifyAndCapturePayment(
+export async function verifyAndCapturePayment(
   db: Database,
   companyId: string,
   input: {
@@ -718,7 +718,7 @@ export function verifyAndCapturePayment(
     readonly pspPaymentId: string;
     readonly signature: string;
   },
-): { readonly ok: boolean; readonly orderId: string; readonly invoiceNumber: string } {
+): Promise<{ readonly ok: boolean; readonly orderId: string; readonly invoiceNumber: string }> {
   const order = db
     .prepare(
       `SELECT id, company_id, psp_provider FROM billing_orders WHERE psp_order_id = ? AND company_id = ?`,
@@ -760,9 +760,70 @@ export function verifyAndCapturePayment(
     throw new Error('Payment signature verification failed.');
   }
 
-  // The browser-reported capture carries no amount, so the order total is the
-  // authority here; the webhook path additionally checks the captured amount.
+  // The signature only proves the order is ours. It does not prove the payment
+  // exists: the key secret can sign any order_id|payment_id pair. Ask Razorpay
+  // whether this payment was actually captured, for this order, for this amount.
+  if (order.psp_provider === 'razorpay') {
+    const payment = await fetchRazorpayPayment(input.pspPaymentId);
+
+    if (payment.order_id !== input.pspOrderId) {
+      throw new Error('Payment does not belong to this order.');
+    }
+    if (payment.status !== 'captured') {
+      throw new Error(
+        `Payment is '${payment.status}', not captured. The plan activates once the payment is captured.`,
+      );
+    }
+
+    return fulfillOrderByPspOrderId(db, input.pspOrderId, input.pspPaymentId, {
+      paidAmountMinor: payment.amount,
+      paidCurrency: payment.currency,
+    });
+  }
+
+  // Sandbox: the signed pair is the whole story, there is no provider to ask.
   return fulfillOrderByPspOrderId(db, input.pspOrderId, input.pspPaymentId);
+}
+
+interface RazorpayPaymentRecord {
+  readonly id: string;
+  readonly order_id: string | null;
+  readonly status: string;
+  readonly amount: number;
+  readonly currency: string;
+}
+
+/**
+ * Read a payment from Razorpay so fulfilment rests on the provider's record,
+ * not on what the browser posted back.
+ */
+async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPaymentRecord> {
+  const keyId = process.env['RAZORPAY_KEY_ID']?.trim() ?? '';
+  const keySecret = process.env['RAZORPAY_KEY_SECRET']?.trim() ?? '';
+  if (!keyId || !keySecret) {
+    throw new Error('Razorpay is not configured on this deployment.');
+  }
+
+  const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+  const resp = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+    headers: { Authorization: `Basic ${auth}` },
+  });
+
+  if (!resp.ok) {
+    const body = await resp.text();
+    // Razorpay answers 400 with BAD_REQUEST_ERROR for an id it has never seen,
+    // not 404. Treat both as "no such payment".
+    const unknownPayment =
+      resp.status === 404 ||
+      (resp.status === 400 && /does not exist|BAD_REQUEST_ERROR/i.test(body));
+    if (unknownPayment) {
+      throw new Error('Razorpay has no record of this payment. Nothing was charged.');
+    }
+    console.error(`Razorpay payment lookup failed (${resp.status}): ${body}`);
+    throw new Error('Could not confirm the payment with Razorpay. Please try again in a moment.');
+  }
+
+  return (await resp.json()) as RazorpayPaymentRecord;
 }
 
 export function acceptAndProcessWebhook(
