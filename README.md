@@ -13,7 +13,7 @@ Exact money · immutable journal · gap-free statutory numbering
 [![Tests](https://img.shields.io/badge/tests-571%20passing-brightgreen)](#testing)
 [![License](https://img.shields.io/badge/license-proprietary-lightgrey)](#license)
 
-[Live demo](https://tallyx.ciphersuite.software) · [Docs](docs/) · [Architecture](docs/05_clean_room_architecture.md)
+[Docs](docs/) · [Architecture](docs/05_clean_room_architecture.md) · [Run it locally](#quick-start)
 
 </div>
 
@@ -147,6 +147,8 @@ Read in this order:
 ## Status
 
 Backend complete and tested. Web app working. Not built: multi-user Postgres deployment, e-invoicing integration, payroll, bank feeds. The phased plan is in [`docs/05_clean_room_architecture.md`](docs/05_clean_room_architecture.md) §5.
+
+There is no hosted demo at present — the previous deployment is offline. `npm run demo` runs the full stack locally against SQLite in under a minute, which is the fastest way to see it work.
 
 ## Provenance
 
