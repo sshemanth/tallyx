@@ -164,3 +164,11 @@ Issues and pull requests are welcome. Before opening a PR:
 ## License
 
 Proprietary. Copyright © 2026 Sri Sai Hemanth Bollepalli. All rights reserved. No license is granted for reuse, modification or distribution. If you would like to use this code, open an issue to discuss terms.
+
+The full terms are in [LICENSE](LICENSE), and `package.json` declares `"license": "UNLICENSED"` so tooling and GitHub's license detector agree with this section.
+
+## Requirements
+
+Node.js **>= 22.13.0**, declared in `package.json` under `engines`. Older runtimes fail at install time rather than at runtime.
+
+`package.json` sets `"private": true` because this is an application, not a published package. `npm publish` will refuse by design.
