@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Clean-room accounting engine — money, schema, gap-free numbering",
+  "description": "Clean-room accounting engine \u2014 money, schema, gap-free numbering",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
